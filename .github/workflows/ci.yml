@@ -19,6 +19,11 @@ jobs:
           gradle-version: '8.9'
       - run: gradle --no-daemon testDebugUnitTest assembleDebug lintDebug
         working-directory: mobile/android
+      - name: Print full lint report
+        if: always()
+        run: |
+          report=mobile/android/app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt
+          if test -f "$report"; then cat "$report"; fi
   server:
     runs-on: ubuntu-latest
     steps:
