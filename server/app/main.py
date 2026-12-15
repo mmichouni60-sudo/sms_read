@@ -8,9 +8,11 @@ from .config import config
 from .db import connect
 from .models import BatchIn, BatchOut, ItemResult, TransactionIn
 from .security import Identity, authenticate
+from .device_auth import router as device_auth_router
 
 app = FastAPI(title="SMS Read API", version="0.1.0")
 logger = logging.getLogger(__name__)
+app.include_router(device_auth_router)
 
 @app.get("/health")
 def health():
@@ -28,6 +30,9 @@ def utc_naive(value):
     return value.astimezone(timezone.utc).replace(tzinfo=None)
 
 def insert_one(cursor, identity: Identity, item: TransactionIn, cipher: Fernet) -> ItemResult:
+    cursor.execute("SELECT 1 FROM finance.Device WITH (UPDLOCK,HOLDLOCK) WHERE DeviceId=? AND UserId=? AND RevokedAtUtc IS NULL", str(identity.device_id), str(identity.user_id))
+    if cursor.fetchone() is None:
+        return ItemResult(event_id=item.event_id, status="rejected", code="DEVICE_NOT_REGISTERED")
     event_id = str(item.event_id)
     digest = canonical_hash(item)
     cursor.execute(
