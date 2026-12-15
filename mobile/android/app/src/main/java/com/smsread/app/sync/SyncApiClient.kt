@@ -10,12 +10,15 @@ import javax.net.ssl.HttpsURLConnection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-data class SyncCredentials(val endpoint: String, val deviceId: String, val accessToken: String)
+data class SyncCredentials(val endpoint: String, val deviceId: String, val accessToken: String) {
+    override fun toString(): String = "SyncCredentials(redacted)"
+}
 class SyncHttpException(val status: Int) : Exception("Sync HTTP status: $status")
 
 class SyncApiClient(private val credentials: SyncCredentials) {
     suspend fun send(events: List<SmsEvent>): List<ServerAck> = withContext(Dispatchers.IO) {
         require(events.size in 1..100)
+        require(events.all { it.parseStatus == "PARSED" && it.bankCode != null && it.direction != null && (it.amountIrr ?: 0L) > 0L })
         require(events.map { it.eventId }.toSet().size == events.size)
         UUID.fromString(credentials.deviceId)
         require(credentials.accessToken.isNotBlank())
