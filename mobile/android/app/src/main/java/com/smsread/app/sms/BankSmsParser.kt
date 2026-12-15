@@ -76,6 +76,7 @@ object BankSmsParser {
     private fun convert(number: String, unit: String): Long? = try {
         val n = BigInteger(number.replace(Regex("[,٬،]"), ""))
         val factor = if (unit == "تومان") BigInteger.TEN else BigInteger.ONE
-        n.multiply(factor).longValueExact()
+        val result = n.multiply(factor)
+        if (result.signum() < 0 || result > BigInteger.valueOf(Long.MAX_VALUE)) null else result.toLong()
     } catch (_: Exception) { null }
 }
