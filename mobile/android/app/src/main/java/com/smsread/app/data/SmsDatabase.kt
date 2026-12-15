@@ -31,6 +31,9 @@ interface SmsEventDao {
     @Query("UPDATE sms_events SET syncStatus = 'ACKED' WHERE eventId IN (:ids) AND syncStatus = 'PENDING'")
     suspend fun acknowledge(ids: List<String>)
 
+    @Query("UPDATE sms_events SET syncStatus = 'REJECTED' WHERE eventId IN (:ids) AND syncStatus = 'PENDING'")
+    suspend fun markRejected(ids: List<String>)
+
     @Query("UPDATE sms_events SET attemptCount = attemptCount + 1 WHERE eventId IN (:ids)")
     suspend fun recordAttempt(ids: List<String>)
 }
