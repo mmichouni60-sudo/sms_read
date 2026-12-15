@@ -1,0 +1,39 @@
+import unittest
+from uuid import uuid4
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+from server.app.main import app, canonical_hash
+from server.app.models import TransactionIn
+from server.app.device_auth import digest
+
+class ContractTests(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(app)
+
+    def test_health(self):
+        self.assertEqual(self.client.get("/health").json(), {"status": "ok"})
+
+    def test_register_validation(self):
+        self.assertEqual(self.client.post("/v1/auth/device/register", json={"device_id": str(uuid4()), "enrollment_token": "short"}).status_code, 422)
+
+    def test_refresh_validation(self):
+        self.assertEqual(self.client.post("/v1/auth/device/refresh", json={}).status_code, 422)
+
+    def test_digest(self):
+        self.assertEqual(len(digest("example")), 32)
+        self.assertNotEqual(digest("example"), digest("different"))
+
+    def test_batch_requires_auth(self):
+        self.assertIn(self.client.post("/v1/transactions/batch", json={"transactions": []}).status_code, (401, 422))
+
+    def test_payload_hash(self):
+        item = TransactionIn(event_id=uuid4(), timestamp_source="RECEIVED", received_at_utc="2026-01-01T00:00:00Z", sender="TEST", raw_sms="synthetic")
+        self.assertEqual(canonical_hash(item), canonical_hash(item.model_copy()))
+        self.assertNotEqual(canonical_hash(item), canonical_hash(item.model_copy(update={"raw_sms": "changed"})))
+
+    def test_timezone_required(self):
+        with self.assertRaises(ValidationError):
+            TransactionIn(event_id=uuid4(), timestamp_source="RECEIVED", received_at_utc="2026-01-01T00:00:00", sender="TEST", raw_sms="synthetic")
+
+if __name__ == "__main__":
+    unittest.main()
