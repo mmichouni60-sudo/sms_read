@@ -25,7 +25,7 @@ interface SmsEventDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(event: SmsEvent)
 
-    @Query("SELECT * FROM sms_events WHERE syncStatus = 'PENDING' ORDER BY receivedAtMillis ASC LIMIT :limit")
+    @Query("SELECT * FROM sms_events WHERE syncStatus = 'PENDING' AND parseStatus = 'PARSED' AND bankCode IS NOT NULL AND direction IS NOT NULL AND amountIrr > 0 ORDER BY receivedAtMillis ASC LIMIT :limit")
     suspend fun pending(limit: Int = 50): List<SmsEvent>
 
     @Query("UPDATE sms_events SET syncStatus = 'ACKED' WHERE eventId IN (:ids) AND syncStatus = 'PENDING'")
