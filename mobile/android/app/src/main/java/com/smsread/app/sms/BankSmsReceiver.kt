@@ -15,7 +15,7 @@ import kotlinx.coroutines.withTimeout
 import java.util.UUID
 
 /**
- * Prototype: bounded receiver work persists each received SMS before queuing network work.
+ * Prototype: bounded receiver work persists recognized bank transactions only before queuing network work.
  * No raw SMS is logged. For production, add encrypted storage, robust multipart grouping,
  * durable crash recovery and instrumentation tests on target devices.
  */
@@ -27,7 +27,7 @@ class BankSmsReceiver : BroadcastReceiver() {
         val raw = messages.joinToString("") { it.messageBody.orEmpty() }
         val sender = messages.first().originatingAddress.orEmpty()
         val receivedAt = messages.minOf { it.timestampMillis }
-        val parsed = BankSmsParser.parse(sender, raw)
+        val parsed = BankSmsParser.parse(sender, raw) ?: return
         val pending = goAsync()
         val appContext = context.applicationContext
         Thread {
@@ -41,13 +41,13 @@ class BankSmsReceiver : BroadcastReceiver() {
                                     sender = sender,
                                     rawText = raw,
                                     receivedAtMillis = receivedAt,
-                                    bankCode = parsed?.bank?.name,
+                                    bankCode = parsed.bank?.name,
                                     direction = parsed?.direction?.name,
                                     amountIrr = parsed?.amountIrr,
                                     balanceIrr = parsed?.balanceIrr,
                                     accountHint = parsed?.accountHint,
                                     dateText = parsed?.dateText,
-                                    parseStatus = if (parsed == null) "REVIEW" else "PARSED"
+                                    parseStatus = "PARSED"
                                 )
                             )
                         }
@@ -55,7 +55,7 @@ class BankSmsReceiver : BroadcastReceiver() {
                 }
                 SyncWorker.enqueue(appContext)
             } catch (e: Exception) {
-                Log.e("BankSmsReceiver", "Local persistence failed; event may require recovery", e)
+                Log.e("BankSmsReceiver", "Local persistence failed; event may require recovery")
             } finally {
                 pending.finish()
             }
