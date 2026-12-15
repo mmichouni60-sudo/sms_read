@@ -10,14 +10,21 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     override suspend fun doWork(): Result {
         val dao = SmsDatabase.get(applicationContext).events()
         return try {
-            val credentials = SyncCredentialStore(applicationContext).load() ?: return Result.success()
-            val client = SyncApiClient(credentials)
+            val store = SyncCredentialStore(applicationContext)
+            var credentials = store.load() ?: return Result.success()
             repeat(10) {
                 val pending = dao.pending()
                 if (pending.isEmpty()) return Result.success()
                 val ids = pending.map { it.eventId }
                 dao.recordAttempt(ids)
-                val acks = client.send(pending)
+                val acks = try {
+                    SyncApiClient(credentials).send(pending)
+                } catch (e: SyncHttpException) {
+                    if (e.status != 401 || credentials.refreshToken == null) throw e
+                    credentials = DeviceAuthClient().refresh(credentials)
+                    store.save(credentials)
+                    SyncApiClient(credentials).send(pending)
+                }
                 val confirmed = AckPolicy.confirmedIds(ids.toSet(), acks)
                 if (confirmed.isNotEmpty()) dao.acknowledge(confirmed)
                 val rejected = acks.filter { it.status == "rejected" }.map { it.eventId }
