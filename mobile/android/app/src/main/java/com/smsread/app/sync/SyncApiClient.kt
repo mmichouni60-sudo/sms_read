@@ -10,7 +10,7 @@ import javax.net.ssl.HttpsURLConnection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-data class SyncCredentials(val endpoint: String, val deviceId: String, val accessToken: String) {
+data class SyncCredentials(val endpoint: String, val deviceId: String, val accessToken: String, val refreshToken: String? = null) {
     override fun toString(): String = "SyncCredentials(redacted)"
 }
 class SyncHttpException(val status: Int) : Exception("Sync HTTP status: $status")
