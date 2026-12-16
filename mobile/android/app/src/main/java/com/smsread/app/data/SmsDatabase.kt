@@ -2,6 +2,7 @@ package com.smsread.app.data
 
 import android.content.Context
 import androidx.room.*
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
 @Entity(tableName = "sms_events", indices = [Index(value = ["receivedAtMillis"])])
 data class SmsEvent(
@@ -45,9 +46,18 @@ abstract class SmsDatabase : RoomDatabase() {
         @Volatile private var instance: SmsDatabase? = null
         fun get(context: Context): SmsDatabase =
             instance ?: synchronized(this) {
-                instance ?: Room.databaseBuilder(
-                    context.applicationContext, SmsDatabase::class.java, "sms_read.db"
-                ).build().also { instance = it }
+                instance ?: run {
+                    val app = context.applicationContext
+                    // Never silently replace a legacy database or discard its contents.
+                    check(!app.getDatabasePath("sms_read.db").exists()) {
+                        "Legacy database requires verified encrypted migration"
+                    }
+                    System.loadLibrary("sqlcipher")
+                    val secret = DatabaseKey.loadOrCreate(app)
+                    Room.databaseBuilder(app, SmsDatabase::class.java, "sms_read_encrypted.db")
+                        .openHelperFactory(SupportOpenHelperFactory(secret))
+                        .build().also { instance = it }
+                }
             }
     }
 }
