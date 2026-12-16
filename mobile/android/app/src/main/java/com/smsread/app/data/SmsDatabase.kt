@@ -48,15 +48,19 @@ abstract class SmsDatabase : RoomDatabase() {
             instance ?: synchronized(this) {
                 instance ?: run {
                     val app = context.applicationContext
-                    // Never silently replace a legacy database or discard its contents.
-                    check(!app.getDatabasePath("sms_read.db").exists()) {
-                        "Legacy database requires verified encrypted migration"
-                    }
                     System.loadLibrary("sqlcipher")
                     val secret = DatabaseKey.loadOrCreate(app)
                     Room.databaseBuilder(app, SmsDatabase::class.java, "sms_read_encrypted.db")
                         .openHelperFactory(SupportOpenHelperFactory(secret))
-                        .build().also { instance = it }
+                        .build().also { database ->
+                            try {
+                                LegacyMigration.migrate(app, database.openHelper.writableDatabase)
+                                instance = database
+                            } catch (e: Exception) {
+                                database.close()
+                                throw e
+                            }
+                        }
                 }
             }
     }
