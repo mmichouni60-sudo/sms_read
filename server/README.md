@@ -1,7 +1,7 @@
 # FastAPI server — development prototype
 
 ## Setup
-1. Create a dedicated SQL Server development database, review and run `database/sqlserver/001_initial.sql` followed by `database/sqlserver/002_device_credentials.sql`.
+1. Create a dedicated SQL Server development database, review and run `database/sqlserver/001_initial.sql` followed by `database/sqlserver/002_device_credentials.sql` and `database/sqlserver/003_account_confirmation.sql`.
 2. Install Microsoft ODBC Driver 18, Python 3.11+ and `pip install -r server/requirements.txt`.
 3. Set `SQLSERVER_CONNECTION_STRING`, `JWT_PRIVATE_KEY_PEM` (RS256 signing key, server only), `JWT_PUBLIC_KEY_PEM` (matching verification key) and `SMS_ENCRYPTION_KEY_BASE64` (generate using `cryptography.fernet.Fernet.generate_key()`).
 4. Start from repo root: `uvicorn server.app.main:app --host 127.0.0.1 --port 8000`. Create `server/__init__.py` if needed for your packaging setup.
@@ -10,7 +10,7 @@
 ## Current limits — NOT production ready
 - Device enrollment and rotating refresh credentials are implemented. An administrator must provision the AppUser and create a one-time enrollment code via `python -m server.create_enrollment USER_UUID`; there is no general interactive user login yet.
 - The batch API encrypts raw SMS and sender before storage and checks device registration.
-- Events remain unassigned to accounts. **AccountBalance is not updated** until verified account identity and safe snapshot reconciliation are implemented.
+- Users can create separately identified accounts, inspect paginated transaction metadata, and explicitly confirm individual event-to-account assignments. Masked hints never identify accounts automatically. The latest user-confirmed SMS balance uses the confirmed occurrence timestamp; ambiguous same-time balances are marked as a conflict. No bank verification, correction/reassignment workflow or Android account-management UI exists yet.
 - Partial per-item validation is supported for unknown bank, revoked device and event collision, but unexpected SQL errors roll back the whole batch.
 - Application-level Fernet key rotation and secrets management are not yet implemented.
 - No request rate limiting, comprehensive audit logs or production migration runner yet.

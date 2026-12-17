@@ -38,13 +38,19 @@ Response:
   ]
 }
 ```
-Server must validate event ownership, bank code, amount, limits, dates, sender length, and payload size. Replay of an existing event_id with different canonical payload is a conflict, not a duplicate. Unknown banks and event-ID collisions produce per-item rejections. Accepted items in a batch commit together; an unexpected SQL failure rolls back the batch and returns HTTP 503. Never ACK an uncommitted item. `account_hint` is accepted but does not establish a verified account identity.
+Server must validate event ownership, bank code, amount, limits, dates, sender length, and payload size. Replay of an existing event_id with different canonical payload is a conflict, not a duplicate. Unknown banks and event-ID collisions produce per-item rejections. Accepted items in a batch commit together; an unexpected SQL failure rolls back the batch and returns HTTP 503. Never ACK an uncommitted item. `account_hint` is encrypted at rest (new events after migration 003) but does not establish a verified account identity.
 
-## Planned: GET /v1/transactions?cursor=...&limit=...
-Paginated transactions scoped to authenticated user.
+## POST /v1/accounts
+Create a user-defined account with `account_id` (client-generated UUID), uppercase `bank_code` and a short `label` (1–32 characters). Choose a friendly name, not a full bank identifier. The label is encrypted. Same UUID, bank and label is idempotent; competing contents or another owner are rejected.
 
-## Planned: GET /v1/accounts
-Accounts with latest trusted balance snapshot, timestamp, source and reconciliation status.
+## GET /v1/accounts?limit=100&after=...
+Returns `{ "accounts": [...], "next_cursor": ... }` for the authenticated user. Each account contains bank, label, latest confirmed balance in rials, UTC timestamp, source event ID and a `balance_status` of NO_BALANCE, CONFIRMED_SMS, CONFLICT or UNCONFIRMED. The balance is null for conflict/unconfirmed/no balance; the original snapshot is retained in SQL. Cursor is the last returned account UUID.
+
+## GET /v1/transactions?limit=50&before=...&unassigned_only=true
+Returns paginated metadata for the authenticated user in descending storage order, with bank, direction, amount, balance, timestamps, account ID, parse status and at most a masked four-digit account hint. No raw SMS/sender is exposed. `before` is a prior returned event UUID; a foreign-user cursor is rejected. This ordering is for pagination, not balance chronology.
+
+## POST /v1/accounts/{account_id}/transactions/{event_id}/confirm
+Explicit confirmation by an authenticated user/device; body `{}` or `{"confirmed_occurred_at_utc": "2026-11-16T07:00:00Z"}`. The user must verify that the event belongs to the selected account. Only parsed transactions of the same bank and user can be assigned. A transaction already assigned to another account, or an attempt to silently change a confirmed timestamp, returns 409. An event with a BANK source and UTC occurrence time can use that time on explicit confirmation; other events require a user-confirmed timestamp before updating the balance. A null balance never changes a snapshot. Older confirmed timestamps never overwrite newer ones; different balances at the exact same time result in CONFLICT until a newer confirmation. No account is inferred from a masked hint. All assignment/snapshot changes commit together. User confirmation is not bank verification.
 
 ## Planned: GET /v1/sync/status
 Last accepted sync and pending server reconciliation count.

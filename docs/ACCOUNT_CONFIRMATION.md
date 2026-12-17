@@ -1,0 +1,9 @@
+# Account confirmation and balance reconciliation
+
+Migration 003 is additive and must be applied after migrations 001 and 002. It encrypts new user labels and event account hints with the existing Fernet key; it does not retroactively derive hints from raw historical SMS or assign accounts. Existing records are preserved. The additional composite foreign key ensures a balance source belongs to the same account.
+
+Account identity is a user-defined UUID, never a four-digit mask. The API supports user-scoped account creation, paginated account and transaction lists, and individual explicit confirmation. The user must review the event and choose the correct account. No full account identifier is needed to create a logical account; labels are aliases, not verified account numbers.
+
+Assigned events retain original ingestion payload/hash. The confirmation timestamp and confirmed occurrence time are separate columns; a subsequent exact ingestion replay remains a duplicate. Assignment and balance snapshot update are atomic under a serializable transaction with a per-account lock. No balance is derived from receipt/ingest time. Only an explicitly confirmed bank timestamp or explicitly entered timezone-aware occurrence timestamp is used. On an equal-time disagreement, the previous snapshot stays in SQL and the API exposes CONFLICT with no numeric balance until a newer timestamp is confirmed. Older or balance-less events do not override the latest snapshot. These are SMS-derived/user-confirmed values, not live balances verified by a bank.
+
+Release gates: real-bank samples, confirmation UI and correction/reassignment workflow (no silent reassignments), account-identifier verification if automated matching is desired, physical-device testing and secure legacy-storage retirement. Apply migration only to a reviewed dedicated development database first; it will fail rather than discard an existing inconsistent balance source.

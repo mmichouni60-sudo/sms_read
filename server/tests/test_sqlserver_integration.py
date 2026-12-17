@@ -55,7 +55,7 @@ class SqlServerIntegrationTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         with closing(pyodbc.connect(cls.dsn, autocommit=True)) as connection:
             cursor = connection.cursor()
-            for name in ("001_initial.sql", "002_device_credentials.sql"):
+            for name in ("001_initial.sql", "002_device_credentials.sql", "003_account_confirmation.sql"):
                 cursor.execute((root / "database/sqlserver" / name).read_text(encoding="utf-8"))
                 # Drain all results so errors in later statements cannot be missed.
                 while cursor.nextset():
@@ -319,6 +319,192 @@ class SqlServerIntegrationTests(unittest.TestCase):
             self.execute("ALTER TABLE finance.SmsTransaction DROP CONSTRAINT IF EXISTS CK_CI_ForcedRollback")
         self.assertEqual(self.send(device, credentials, valid).json()["results"][0]["status"], "accepted")
         self.assertEqual(self.count(user, valid["event_id"]), 1)
+
+    def create_account(self, device, credentials, bank="MELLAT", label="حساب روزمره", account_id=None):
+        account_id = account_id or str(uuid4())
+        response = self.client.post("/v1/accounts", headers=self.headers(device, credentials),
+            json={"account_id": account_id, "bank_code": bank, "label": label})
+        self.assertEqual(response.status_code, 200)
+        return account_id
+
+    def confirm(self, device, credentials, account, event, confirmed_time=None):
+        body = {} if confirmed_time is None else {"confirmed_occurred_at_utc": confirmed_time}
+        return self.client.post(f"/v1/accounts/{account}/transactions/{event['event_id']}/confirm",
+            headers=self.headers(device, credentials), json=body)
+
+    def account_summary(self, device, credentials, account):
+        response = self.client.get("/v1/accounts", headers=self.headers(device, credentials))
+        self.assertEqual(response.status_code, 200)
+        return next(x for x in response.json()["accounts"] if x["account_id"] == account)
+
+    def test_account_creation_idempotency_encryption_and_user_scope(self):
+        user, device, creds, _ = self.register()
+        _, other_device, other_creds, _ = self.register()
+        account = self.create_account(device, creds)
+        replay = self.client.post("/v1/accounts", headers=self.headers(device, creds),
+            json={"account_id": account, "bank_code": "MELLAT", "label": "حساب روزمره"})
+        self.assertEqual(replay.json()["status"], "existing")
+        mismatch = self.client.post("/v1/accounts", headers=self.headers(device, creds),
+            json={"account_id": account, "bank_code": "MELLAT", "label": "different"})
+        self.assertEqual(mismatch.status_code, 409)
+        other = self.client.get("/v1/accounts", headers=self.headers(other_device, other_creds))
+        self.assertEqual(other.json()["accounts"], [])
+        row = self.query("SELECT LabelCipher FROM finance.Account WHERE UserId=? AND AccountId=?", user, account)[0]
+        self.assertNotIn("حساب روزمره".encode(), bytes(row[0]))
+        self.assertEqual(self.cipher.decrypt(bytes(row[0])).decode(), "حساب روزمره")
+        self.assertEqual(self.account_summary(device, creds, account)["balance_status"], "NO_BALANCE")
+
+    def test_explicit_assignment_only_masks_hints_and_preserves_replay(self):
+        user, device, creds, _ = self.register()
+        first = self.create_account(device, creds, label="حساب اول")
+        second = self.create_account(device, creds, label="حساب دوم")
+        event = self.event(account_hint="0000000000001234")
+        self.assertEqual(self.send(device, creds, event).json()["results"][0]["status"], "accepted")
+        row = self.query("SELECT AccountId,AccountHintCipher FROM finance.SmsTransaction WHERE UserId=? AND EventId=?",
+            user, event["event_id"])[0]
+        self.assertIsNone(row[0])
+        self.assertEqual(self.cipher.decrypt(bytes(row[1])).decode(), event["account_hint"])
+        response = self.client.get("/v1/transactions?unassigned_only=true", headers=self.headers(device, creds))
+        self.assertEqual(response.status_code, 200)
+        item = response.json()["transactions"][0]
+        self.assertEqual(item["account_hint"], "****1234")
+        self.assertNotIn("raw_sms", item)
+        self.assertNotIn("sender", item)
+        self.assertEqual(self.account_summary(device, creds, first)["balance_status"], "NO_BALANCE")
+        self.assertEqual(self.account_summary(device, creds, second)["balance_status"], "NO_BALANCE")
+        confirmed = self.confirm(device, creds, first, event)
+        self.assertEqual(confirmed.status_code, 200)
+        self.assertEqual(confirmed.json()["balance_action"], "updated")
+        self.assertEqual(self.confirm(device, creds, second, event).status_code, 409)
+        self.assertEqual(self.send(device, creds, event).json()["results"][0]["status"], "duplicate")
+        self.assertEqual(self.confirm(device, creds, first, event).json()["balance_action"], "unchanged")
+        self.assertEqual(self.account_summary(device, creds, first)["balance_irr"], event["balance_irr"])
+        response = self.client.get("/v1/transactions?unassigned_only=true", headers=self.headers(device, creds))
+        self.assertEqual(response.json()["transactions"], [])
+
+    def test_latest_balance_uses_confirmed_time_not_arrival_order(self):
+        user, device, creds, _ = self.register()
+        account = self.create_account(device, creds)
+        newer = self.event(occurred_at_utc="2026-02-02T00:00:00Z", balance_irr=5000)
+        older = self.event(occurred_at_utc="2026-02-01T00:00:00Z", balance_irr=1000)
+        self.send(device, creds, newer, older)
+        self.assertEqual(self.confirm(device, creds, account, newer).json()["balance_action"], "updated")
+        self.assertEqual(self.confirm(device, creds, account, older).json()["balance_action"], "ignored_older")
+        latest = self.account_summary(device, creds, account)
+        self.assertEqual(latest["balance_irr"], 5000)
+        self.assertEqual(latest["source_event_id"], newer["event_id"])
+        self.assertEqual(self.confirm(device, creds, account, newer, "2026-03-01T00:00:00Z").status_code, 409)
+        self.assertEqual(self.account_summary(device, creds, account)["balance_irr"], 5000)
+
+    def test_received_time_not_used_without_manual_confirmation(self):
+        _, device, creds, _ = self.register()
+        account = self.create_account(device, creds)
+        event = self.event(timestamp_source="RECEIVED", occurred_at_utc=None, balance_irr=12345)
+        self.send(device, creds, event)
+        self.assertEqual(self.confirm(device, creds, account, event).json()["balance_action"], "no_confirmed_time")
+        self.assertEqual(self.account_summary(device, creds, account)["balance_status"], "NO_BALANCE")
+        self.assertEqual(self.confirm(device, creds, account, event, "2026-01-02T00:00:00").status_code, 422)
+        self.assertEqual(self.confirm(device, creds, account, event, "2026-01-02T03:30:00+03:30").json()["balance_action"], "updated")
+        latest = self.account_summary(device, creds, account)
+        self.assertEqual(latest["balance_irr"], 12345)
+        self.assertTrue(latest["as_of_utc"].startswith("2026-01-02T00:00:00"))
+        missing_balance = self.event(balance_irr=None, occurred_at_utc="2026-03-01T00:00:00Z")
+        self.send(device, creds, missing_balance)
+        self.assertEqual(self.confirm(device, creds, account, missing_balance).json()["balance_action"], "no_balance")
+        self.assertEqual(self.account_summary(device, creds, account)["balance_irr"], 12345)
+
+    def test_equal_timestamp_conflict_is_exposed_until_newer_snapshot(self):
+        _, device, creds, _ = self.register()
+        account = self.create_account(device, creds)
+        a = self.event(occurred_at_utc="2026-02-01T00:00:00Z", balance_irr=1000)
+        b = self.event(occurred_at_utc="2026-02-01T00:00:00Z", balance_irr=2000)
+        c = self.event(occurred_at_utc="2026-02-02T00:00:00Z", balance_irr=3000)
+        self.send(device, creds, a, b, c)
+        self.assertEqual(self.confirm(device, creds, account, a).json()["balance_action"], "updated")
+        self.assertEqual(self.confirm(device, creds, account, b).json()["balance_action"], "conflict")
+        summary = self.account_summary(device, creds, account)
+        self.assertEqual(summary["balance_status"], "CONFLICT")
+        self.assertIsNone(summary["balance_irr"])
+        self.assertEqual(self.confirm(device, creds, account, a).json()["balance_action"], "conflict")
+        self.assertEqual(self.confirm(device, creds, account, c).json()["balance_action"], "updated")
+        self.assertEqual(self.account_summary(device, creds, account)["balance_irr"], 3000)
+
+    def test_account_assignment_rejects_foreign_user_wrong_bank_review_and_revocation(self):
+        _, device, creds, _ = self.register()
+        _, other_device, other_creds, _ = self.register()
+        account = self.create_account(device, creds)
+        wrong_bank = self.create_account(device, creds, bank="MELLI")
+        foreign = self.create_account(other_device, other_creds)
+        valid, review = self.event(), self.event(direction=None)
+        self.send(device, creds, valid, review)
+        self.assertEqual(self.confirm(device, creds, foreign, valid).status_code, 404)
+        self.assertEqual(self.confirm(other_device, other_creds, foreign, valid).status_code, 404)
+        self.assertEqual(self.confirm(device, creds, wrong_bank, valid).status_code, 409)
+        self.assertEqual(self.confirm(device, creds, account, review).status_code, 409)
+        other_list = self.client.get("/v1/transactions", headers=self.headers(other_device, other_creds))
+        self.assertEqual(other_list.json()["transactions"], [])
+        self.execute("UPDATE finance.Device SET RevokedAtUtc=SYSUTCDATETIME() WHERE DeviceId=?", device)
+        self.assertEqual(self.confirm(device, creds, account, valid).status_code, 403)
+        self.assertEqual(self.client.get("/v1/accounts", headers=self.headers(device, creds)).status_code, 403)
+        self.assertEqual(self.client.get("/v1/transactions", headers=self.headers(device, creds)).status_code, 403)
+
+    def test_concurrent_confirmations_keep_latest_balance(self):
+        user, device, creds, _ = self.register()
+        _, device2, creds2, _ = self.register(user_id=user)
+        account = self.create_account(device, creds)
+        older = self.event(occurred_at_utc="2026-02-01T00:00:00Z", balance_irr=1000)
+        newer = self.event(occurred_at_utc="2026-02-02T00:00:00Z", balance_irr=5000)
+        self.send(device, creds, older, newer)
+        barrier = Barrier(2)
+
+        def post(dev, auth, event):
+            with TestClient(app) as client:
+                barrier.wait(timeout=10)
+                response = client.post(f"/v1/accounts/{account}/transactions/{event['event_id']}/confirm",
+                    headers=self.headers(dev, auth), json={})
+                self.assertEqual(response.status_code, 200)
+                return response.json()["balance_action"]
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            a = executor.submit(post, device, creds, older)
+            b = executor.submit(post, device2, creds2, newer)
+            self.assertIn(a.result(timeout=30), ("updated", "ignored_older"))
+            self.assertEqual(b.result(timeout=30), "updated")
+        latest = self.account_summary(device, creds, account)
+        self.assertEqual(latest["balance_irr"], 5000)
+        self.assertEqual(latest["source_event_id"], newer["event_id"])
+
+    def test_failed_balance_write_rolls_back_assignment(self):
+        user, device, creds, _ = self.register()
+        account = self.create_account(device, creds)
+        event = self.event(balance_irr=8888)
+        self.send(device, creds, event)
+        self.execute("ALTER TABLE finance.AccountBalance ADD CONSTRAINT CK_CI_RejectBalance CHECK (BalanceIrr <> 8888)")
+        try:
+            self.assertEqual(self.confirm(device, creds, account, event).status_code, 503)
+            row = self.query("SELECT AccountId,AccountConfirmedAtUtc FROM finance.SmsTransaction WHERE UserId=? AND EventId=?",
+                user, event["event_id"])[0]
+            self.assertIsNone(row[0])
+            self.assertIsNone(row[1])
+            self.assertEqual(self.account_summary(device, creds, account)["balance_status"], "NO_BALANCE")
+        finally:
+            self.execute("ALTER TABLE finance.AccountBalance DROP CONSTRAINT IF EXISTS CK_CI_RejectBalance")
+        self.assertEqual(self.confirm(device, creds, account, event).json()["balance_action"], "updated")
+
+    def test_transaction_pagination_is_scoped_and_stable(self):
+        _, device, creds, _ = self.register()
+        _, other_device, other_creds, _ = self.register()
+        a, b = self.event(), self.event()
+        self.send(device, creds, a, b)
+        first = self.client.get("/v1/transactions?limit=1", headers=self.headers(device, creds)).json()
+        self.assertEqual(first["transactions"][0]["event_id"], b["event_id"])
+        self.assertEqual(first["next_cursor"], b["event_id"])
+        second = self.client.get("/v1/transactions", params={"limit": 1, "before": first["next_cursor"]},
+            headers=self.headers(device, creds)).json()
+        self.assertEqual(second["transactions"][0]["event_id"], a["event_id"])
+        self.assertIsNone(second["next_cursor"])
+        self.assertEqual(self.client.get("/v1/transactions", params={"before": b["event_id"]},
+            headers=self.headers(other_device, other_creds)).status_code, 404)
 
 
 if __name__ == "__main__":
