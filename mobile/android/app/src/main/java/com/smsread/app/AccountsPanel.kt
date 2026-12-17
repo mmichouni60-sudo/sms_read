@@ -1,0 +1,240 @@
+package com.smsread.app
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.text.InputType
+import android.view.View
+import android.widget.*
+import com.smsread.app.sync.*
+import kotlinx.coroutines.*
+import java.text.NumberFormat
+import java.util.Locale
+import java.util.UUID
+
+/** Server-backed, explicit user review. No automatic association from masked hints. */
+class AccountsPanel(private val activity: Activity, private val scope: CoroutineScope) {
+    private val session = AuthenticatedSession(activity.applicationContext)
+    private val banks = linkedMapOf("MELLI" to "ملی", "MELLAT" to "ملت", "SADERAT" to "صادرات",
+        "PARSIAN" to "پارسیان", "SAMAN" to "سامان", "PASARGAD" to "پاسارگاد",
+        "TEJARAT" to "تجارت", "KESHAVARZI" to "کشاورزی")
+    val view = column().apply { visibility = View.GONE }
+    private val status = TextView(activity)
+    private val accountRows = column()
+    private val transactionRows = column()
+    private val filter = CheckBox(activity).apply { text = "فقط تراکنش‌های بدون حساب"; isChecked = true }
+    private var accounts = AccountPage<AccountSummary>(emptyList(), null)
+    private var transactions = AccountPage<ReviewTransaction>(emptyList(), null)
+    private var busy = false
+    private var pendingCreate: Triple<String, String, UUID>? = null
+    private val numberFormat = NumberFormat.getIntegerInstance(Locale.forLanguageTag("fa-IR"))
+
+    init {
+        view.addView(TextView(activity).apply { text = "حساب‌های بانکی"; textSize = 22f })
+        view.addView(status)
+        view.addView(button("دریافت اطلاعات از سرور") { refresh() })
+        view.addView(button("افزودن حساب") { createDialog() })
+        view.addView(accountRows)
+        view.addView(button("صفحه اول حساب‌ها") { runAction { loadAccounts(null) } })
+        view.addView(button("صفحه بعد حساب‌ها") {
+            accounts.nextCursor?.let { cursor -> runAction { loadAccounts(cursor) } }
+                ?: Toast.makeText(activity, "صفحه دیگری وجود ندارد", Toast.LENGTH_SHORT).show()
+        })
+        view.addView(TextView(activity).apply { text = "تراکنش‌ها"; textSize = 22f })
+        view.addView(filter)
+        view.addView(button("صفحه اول تراکنش‌ها") { runAction { loadTransactions(null) } })
+        view.addView(button("صفحه بعد تراکنش‌ها") {
+            transactions.nextCursor?.let { cursor -> runAction { loadTransactions(cursor) } }
+                ?: Toast.makeText(activity, "صفحه دیگری وجود ندارد", Toast.LENGTH_SHORT).show()
+        })
+        view.addView(transactionRows)
+        filter.setOnCheckedChangeListener { _, _ ->
+            transactions = AccountPage(emptyList(), null)
+            transactionRows.removeAllViews()
+            runAction { loadTransactions(null) }
+        }
+        status.text = "مانده‌ها از پیامک و تأیید شما به دست می‌آیند؛ مانده زنده بانک نیستند."
+    }
+
+    fun show() { view.visibility = View.VISIBLE }
+
+    private fun column() = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        layoutDirection = View.LAYOUT_DIRECTION_RTL
+    }
+    private fun button(label: String, onClick: () -> Unit) = Button(activity).apply {
+        text = label
+        setOnClickListener { if (!busy) onClick() }
+    }
+    private fun bank(code: String) = banks[code] ?: code
+    private fun money(amount: Long?) = amount?.let { numberFormat.format(it) + " ریال" } ?: "نامشخص"
+    private fun accountName(a: AccountSummary) =
+        "${bank(a.bank)} — ${a.label ?: "بدون عنوان"} (${a.id.toString().take(8)})"
+    private fun balanceText(a: AccountSummary) = when (a.status) {
+        "CONFIRMED_SMS" -> "${money(a.balance)} | زمان: ${a.asOf ?: "نامشخص"}"
+        "CONFLICT" -> "تعارض مانده؛ نیازمند بررسی"
+        "UNCONFIRMED" -> "مانده تأیید نشده"
+        else -> "مانده تأییدشده موجود نیست"
+    }
+    private fun runAction(block: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        filter.isEnabled = false
+        status.text = "در حال ارتباط با سرور…"
+        scope.launch {
+            try {
+                block()
+                if (status.text == "در حال ارتباط با سرور…") status.text = "اطلاعات دریافت شد"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SyncHttpException) {
+                status.text = when (e.status) {
+                    401, 403 -> "دسترسی دستگاه معتبر نیست؛ با مدیر تماس بگیرید"
+                    409 -> "تعارض اطلاعات؛ دوباره فهرست را دریافت کنید"
+                    422 -> "اطلاعات واردشده معتبر نیست"
+                    else -> "ارتباط ناموفق؛ اطلاعات قبلی ممکن است قدیمی باشد"
+                }
+            } catch (_: Exception) {
+                status.text = "عملیات ناموفق؛ اتصال را بررسی کنید. اطلاعات قبلی ممکن است قدیمی باشد."
+            } finally {
+                busy = false
+                filter.isEnabled = true
+            }
+        }
+    }
+
+    private fun refresh() = runAction { loadAccounts(null); loadTransactions(null) }
+
+    private suspend fun loadAccounts(cursor: UUID?) {
+        accounts = session.request { AccountApiClient(it).accounts(cursor) }
+        accountRows.removeAllViews()
+        if (accounts.items.isEmpty()) accountRows.addView(TextView(activity).apply { text = "حسابی یافت نشد" })
+        accounts.items.forEach { item ->
+            accountRows.addView(TextView(activity).apply {
+                text = accountName(item) + "\n" + balanceText(item)
+                setPadding(0, 12, 0, 12)
+            })
+        }
+    }
+
+    private suspend fun loadTransactions(cursor: UUID?) {
+        val unassigned = filter.isChecked
+        transactions = session.request { AccountApiClient(it).transactions(cursor, unassigned) }
+        transactionRows.removeAllViews()
+        if (transactions.items.isEmpty()) transactionRows.addView(TextView(activity).apply { text = "تراکنشی یافت نشد" })
+        transactions.items.forEach { item ->
+            val details = transactionText(item)
+            transactionRows.addView(TextView(activity).apply { text = details; setPadding(0, 12, 0, 4) })
+            if (item.accountId == null && item.parseStatus == "PARSED")
+                transactionRows.addView(button("بررسی و انتخاب حساب") { confirmationDialog(item, details) })
+        }
+    }
+
+    private fun transactionText(item: ReviewTransaction): String {
+        val direction = when (item.direction) {
+            "DEPOSIT" -> "واریز"
+            "WITHDRAWAL" -> "برداشت"
+            else -> "نامشخص"
+        }
+        return "${bank(item.bank)} | $direction | ${money(item.amount)}\n" +
+            "مانده پیامک: ${money(item.balance)} | نشانه حساب: ${item.hint ?: "نامشخص"}\n" +
+            "دریافت: ${item.receivedAt}\n" +
+            "زمان بانک: ${item.jalali ?: item.bankTime ?: "نامشخص"}\n" +
+            if (item.accountId == null) "بدون حساب" else "حساب: ${item.accountId.toString().take(8)}"
+    }
+
+    private fun createDialog() {
+        val box = column()
+        val spinner = Spinner(activity).apply {
+            adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_dropdown_item, banks.values.toList())
+        }
+        val label = EditText(activity).apply {
+            hint = "عنوان دلخواه (بدون شماره کامل حساب)"
+            inputType = InputType.TYPE_CLASS_TEXT
+            isSaveEnabled = false
+        }
+        box.addView(spinner); box.addView(label)
+        val dialog = AlertDialog.Builder(activity).setTitle("حساب جدید").setView(box)
+            .setNegativeButton("انصراف", null).setPositiveButton("ثبت", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val value = label.text.toString().trim()
+                if (value.isEmpty() || value.codePointCount(0, value.length) > 32) {
+                    label.error = "عنوان باید بین ۱ تا ۳۲ نویسه باشد"
+                    return@setOnClickListener
+                }
+                val code = banks.keys.elementAt(spinner.selectedItemPosition)
+                val id = pendingCreate?.takeIf { it.first == code && it.second == value }?.third ?: UUID.randomUUID()
+                pendingCreate = Triple(code, value, id)
+                dialog.dismiss()
+                runAction {
+                    session.request { AccountApiClient(it).create(id, code, value) }
+                    pendingCreate = null
+                    loadAccounts(null)
+                    status.text = "حساب ثبت شد"
+                }
+            }
+        }
+        dialog.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.show()
+    }
+
+    private fun confirmationDialog(item: ReviewTransaction, details: String) {
+        val choices = accounts.items.filter { it.bank == item.bank }
+        if (choices.isEmpty()) {
+            status.text = "حساب هم‌بانک در صفحه فعلی نیست؛ حساب‌ها را دریافت یا صفحه را عوض کنید"
+            return
+        }
+        val box = column()
+        box.addView(TextView(activity).apply { text = details })
+        val spinner = Spinner(activity).apply {
+            adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_dropdown_item,
+                listOf("حساب را انتخاب کنید") + choices.map(::accountName))
+        }
+        val time = EditText(activity).apply {
+            hint = "زمان واقعی (اختیاری): 2026-12-17T10:30:00+03:30"
+            inputType = InputType.TYPE_CLASS_TEXT
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            isSaveEnabled = false
+        }
+        val consent = CheckBox(activity).apply {
+            text = "حساب و زمان را بررسی کردم؛ زمان دریافت پیامک جایگزین زمان تراکنش نشود."
+        }
+        box.addView(spinner); box.addView(time); box.addView(consent)
+        box.addView(TextView(activity).apply {
+            text = "اگر زمان واقعی نامشخص است، خالی بگذارید. فقط زمان معتبر بانک یا زمان تأییدشده برای مانده استفاده می‌شود."
+        })
+        val dialog = AlertDialog.Builder(activity).setTitle("تأیید انتساب تراکنش")
+            .setView(ScrollView(activity).apply { addView(box) })
+            .setNegativeButton("انصراف", null).setPositiveButton("تأیید", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if (spinner.selectedItemPosition <= 0 || !consent.isChecked) {
+                    consent.error = "حساب را انتخاب و بررسی را تأیید کنید"
+                    return@setOnClickListener
+                }
+                val input = time.text.toString()
+                try { AccountJson.confirmation(input) } catch (_: Exception) {
+                    time.error = "زمان میلادی با منطقه زمانی معتبر وارد کنید"
+                    return@setOnClickListener
+                }
+                val selected = choices[spinner.selectedItemPosition - 1]
+                dialog.dismiss()
+                runAction {
+                    val action = session.request { AccountApiClient(it).confirm(selected.id, item.id, input) }
+                    loadAccounts(null)
+                    loadTransactions(null)
+                    status.text = when (action) {
+                        "updated" -> "تراکنش تأیید شد؛ مانده به‌روزرسانی شد"
+                        "conflict" -> "تراکنش تأیید شد؛ تعارض مانده وجود دارد"
+                        "ignored_older" -> "تراکنش قدیمی تأیید شد؛ مانده تغییر نکرد"
+                        "no_confirmed_time" -> "تراکنش تأیید شد؛ زمان معتبر برای مانده موجود نیست"
+                        "no_balance" -> "تراکنش تأیید شد؛ پیامک فاقد مانده است"
+                        else -> "تراکنش تأیید شد"
+                    }
+                }
+            }
+        }
+        dialog.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.show()
+    }
+}

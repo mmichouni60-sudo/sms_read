@@ -13,11 +13,13 @@ class MainActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         val store = SyncCredentialStore(applicationContext)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(32, 32, 32, 32)
         }
+        val accounts = AccountsPanel(this, scope)
         val status = TextView(this)
         val endpoint = EditText(this).apply {
             hint = "https://server.example"
@@ -39,6 +41,7 @@ class MainActivity : Activity() {
             }
         }
         listOf(status, endpoint, token, consent, register, permission).forEach { layout.addView(it) }
+        layout.addView(accounts.view)
         setContentView(ScrollView(this).apply { addView(layout) })
         fun lockRegistration() {
             endpoint.isEnabled = false
@@ -52,6 +55,7 @@ class MainActivity : Activity() {
                 endpoint.setText(existing.endpoint)
                 status.text = "دستگاه ثبت شده است"
                 lockRegistration()
+                accounts.show()
                 SyncWorker.enqueue(applicationContext)
             }
         } catch (_: Exception) {
@@ -74,6 +78,7 @@ class MainActivity : Activity() {
                     token.text.clear()
                     status.text = "ثبت دستگاه موفق بود"
                     lockRegistration()
+                    accounts.show()
                     SyncWorker.enqueue(applicationContext)
                 } catch (e: CancellationException) {
                     throw e

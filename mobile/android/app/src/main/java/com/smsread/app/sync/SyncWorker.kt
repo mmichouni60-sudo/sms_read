@@ -4,9 +4,6 @@ import androidx.work.*
 import androidx.room.withTransaction
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.Dispatchers
 import com.smsread.app.data.SmsDatabase
 import kotlinx.coroutines.CancellationException
 import java.io.IOException
@@ -20,21 +17,14 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         val dao = database.events()
         return try {
             val store = SyncCredentialStore(applicationContext)
-            var credentials = store.load() ?: return Result.success()
+            if (store.load() == null) return Result.success()
+            val session = AuthenticatedSession(applicationContext)
             repeat(10) {
                 val pending = dao.pending()
                 if (pending.isEmpty()) return Result.success()
                 val ids = pending.map { it.eventId }
                 dao.recordAttempt(ids)
-                val acks = try {
-                    SyncApiClient(credentials).send(pending)
-                } catch (e: SyncHttpException) {
-                    if (e.status != 401 || credentials.refreshToken == null) throw e
-                    credentials = withContext(NonCancellable + Dispatchers.IO) {
-                        DeviceAuthClient().refresh(credentials).also { store.save(it) }
-                    }
-                    SyncApiClient(credentials).send(pending)
-                }
+                val acks = session.request { SyncApiClient(it).send(pending) }
                 val confirmed = AckPolicy.confirmedIds(ids.toSet(), acks)
                 val rejected = acks.filter { it.status == "rejected" }.map { it.eventId }
                 database.withTransaction {
