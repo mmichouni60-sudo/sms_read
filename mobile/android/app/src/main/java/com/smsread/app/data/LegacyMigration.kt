@@ -1,7 +1,9 @@
 package com.smsread.app.data
 
 import android.content.Context
+import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import androidx.sqlite.db.SupportSQLiteDatabase
 import java.io.File
 
@@ -25,7 +27,10 @@ internal object LegacyMigration {
                 check(target.query("SELECT COUNT(*) FROM sms_events").use {
                     it.moveToFirst() && it.getLong(0) == 0L
                 }) { "Migration destination is not empty" }
-                SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { source ->
+                SQLiteDatabase.openDatabase(
+                    file.path, null, SQLiteDatabase.OPEN_READONLY,
+                    DatabaseErrorHandler { throw SQLiteException("Legacy database unreadable; original retained") }
+                ).use { source ->
                     check(source.version == 1) { "Unsupported legacy schema" }
                     val projection = columns.joinToString(",")
                     val placeholders = columns.joinToString(",") { "?" }

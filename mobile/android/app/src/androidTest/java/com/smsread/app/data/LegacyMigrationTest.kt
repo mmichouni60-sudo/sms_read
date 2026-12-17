@@ -180,6 +180,16 @@ class LegacyMigrationTest {
         }
     }
 
+    @Test fun corruptLegacyFileIsRetainedAndCopyRollsBack() {
+        val original = ByteArray(4096) { 0x5a.toByte() }
+        source.writeBytes(original)
+        expectFailure { LegacyMigration.migrate(source, target()) }
+        assertTrue(source.exists())
+        assertArrayEquals(original, source.readBytes())
+        assertEquals(0L, count(target()))
+        assertFalse(markerExists(target()))
+    }
+
     @Test fun missingLegacyFileLeavesNewDatabaseUntouched() {
         LegacyMigration.migrate(source, target())
         assertEquals(0L, count(target()))

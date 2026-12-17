@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import java.io.File
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -14,22 +15,28 @@ import javax.crypto.spec.GCMParameterSpec
 internal object DatabaseKey {
     private const val ALIAS = "sms_read_database_key_v1"
 
+    fun loadOrCreate(context: Context): ByteArray =
+        loadOrCreate(context, ALIAS, "database_key", "sms_read_encrypted.db")
+
     @Synchronized
-    fun loadOrCreate(context: Context): ByteArray {
-        val prefs = context.getSharedPreferences("database_key", Context.MODE_PRIVATE)
+    internal fun loadOrCreate(context: Context, alias: String, preferenceName: String, databaseName: String): ByteArray {
+        val prefs = context.getSharedPreferences(preferenceName, Context.MODE_PRIVATE)
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val payload = prefs.getString("wrapped", null)
         val iv = prefs.getString("iv", null)
-        val existing = store.getKey(ALIAS, null) as? SecretKey
+        val existing = store.getKey(alias, null) as? SecretKey
         if (payload != null || iv != null) {
             check(payload != null && iv != null && existing != null) { "Database key unavailable" }
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, existing, GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)))
             return cipher.doFinal(Base64.decode(payload, Base64.NO_WRAP)).also { check(it.size == 32) }
         }
-        check(!context.getDatabasePath("sms_read_encrypted.db").exists()) { "Existing database key unavailable" }
+        val database = context.getDatabasePath(databaseName)
+        check(listOf("", "-wal", "-shm", "-journal").none { suffix ->
+            File(database.path + suffix).exists()
+        }) { "Existing database key unavailable" }
         val key = existing ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
-            init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(256).build())
