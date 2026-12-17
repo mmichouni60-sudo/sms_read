@@ -13,7 +13,7 @@ class TransactionIn(BaseModel):
     bank_code: str | None = Field(default=None, min_length=1, max_length=32)
     direction: Direction | None = None
     amount_irr: int | None = Field(default=None, ge=0, le=9223372036854775807)
-    balance_irr: int | None = Field(default=None, ge=0)
+    balance_irr: int | None = Field(default=None, ge=0, le=9223372036854775807)
     account_hint: str | None = Field(default=None, max_length=32)
     occurred_at_utc: datetime | None = None
     occurred_at_jalali: str | None = Field(default=None, max_length=32)

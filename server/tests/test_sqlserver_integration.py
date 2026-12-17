@@ -98,11 +98,12 @@ class SqlServerIntegrationTests(unittest.TestCase):
             return connection.cursor().execute(statement, *params).fetchall()
 
     def execute(self, statement, *params):
-        with closing(pyodbc.connect(self.dsn, autocommit=True)) as connection:
+        with closing(pyodbc.connect(self.dsn, autocommit=False)) as connection:
             cursor = connection.cursor()
             cursor.execute(statement, *params)
             while cursor.nextset():
                 pass
+            connection.commit()
 
     def enrollment(self, seconds=900, user_id=None):
         if user_id is None:
@@ -242,9 +243,11 @@ class SqlServerIntegrationTests(unittest.TestCase):
 
     def test_invalid_sql_bigint_is_rejected_before_persistence(self):
         user, device, credentials, _ = self.register()
-        event = self.event(amount_irr=2**63)
-        self.assertEqual(self.send(device, credentials, event).status_code, 422)
-        self.assertEqual(self.count(user, event["event_id"]), 0)
+        for invalid in ({"amount_irr": 2**63}, {"balance_irr": 2**63}, {"bank_code": ""}):
+            with self.subTest(invalid=invalid):
+                event = self.event(**invalid)
+                self.assertEqual(self.send(device, credentials, event).status_code, 422)
+                self.assertEqual(self.count(user, event["event_id"]), 0)
 
     def test_revoked_device_and_mismatched_identity_cannot_sync(self):
         user, device, credentials, _ = self.register()
@@ -302,22 +305,18 @@ class SqlServerIntegrationTests(unittest.TestCase):
     def test_unexpected_sql_error_rolls_back_whole_batch(self):
         user, device, credentials, _ = self.register()
         valid, failing = self.event(), self.event(amount_irr=7777)
-        self.execute("""
-            CREATE TRIGGER finance.CI_ForceFailure ON finance.SmsTransaction
-            AFTER INSERT AS
-            BEGIN
-                SET NOCOUNT ON;
-                IF EXISTS (SELECT 1 FROM inserted WHERE AmountIrr=7777)
-                    THROW 51000, 'Synthetic CI rollback test', 1;
-            END
-        """)
+        self.execute("ALTER TABLE finance.SmsTransaction ADD CONSTRAINT CK_CI_ForcedRollback CHECK (AmountIrr <> 7777)")
+        def constraint_count():
+            return self.query("SELECT COUNT(*) FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID('finance.SmsTransaction') AND name='CK_CI_ForcedRollback'")[0][0]
         try:
+            self.assertEqual(constraint_count(), 1)
             response = self.send(device, credentials, valid, failing)
             self.assertEqual(response.status_code, 503)
             self.assertEqual(self.count(user, valid["event_id"]), 0)
             self.assertEqual(self.count(user, failing["event_id"]), 0)
+            self.assertEqual(constraint_count(), 1)
         finally:
-            self.execute("DROP TRIGGER finance.CI_ForceFailure")
+            self.execute("ALTER TABLE finance.SmsTransaction DROP CONSTRAINT IF EXISTS CK_CI_ForcedRollback")
         self.assertEqual(self.send(device, credentials, valid).json()["results"][0]["status"], "accepted")
         self.assertEqual(self.count(user, valid["event_id"]), 1)
 
