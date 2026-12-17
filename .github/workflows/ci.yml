@@ -33,9 +33,11 @@ jobs:
         working-directory: mobile/android
         timeout-minutes: 20
         run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb version
           "$ANDROID_HOME/emulator/emulator" -avd sms-read-ci -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
           emulator_pid=$!
-          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          trap 'status=$?; if [ "$status" -ne 0 ]; then tail -100 "$RUNNER_TEMP/emulator.log" || true; fi; kill "$emulator_pid" 2>/dev/null || true; exit "$status"' EXIT
           timeout 300 adb wait-for-device
           timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do sleep 5; done'
           adb shell input keyevent 82
@@ -46,6 +48,7 @@ jobs:
         with:
           name: android-test-results
           path: |
+            mobile/android/app/build/test-results/testDebugUnitTest
             mobile/android/app/build/outputs/androidTest-results
             mobile/android/app/build/reports/androidTests
             ${{ runner.temp }}/emulator.log
