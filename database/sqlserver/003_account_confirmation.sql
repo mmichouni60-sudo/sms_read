@@ -6,9 +6,10 @@ ALTER TABLE finance.Account ADD LabelCipher VARBINARY(MAX) NULL;
 ALTER TABLE finance.SmsTransaction ADD AccountHintCipher VARBINARY(MAX) NULL,
     AccountConfirmedAtUtc DATETIME2(3) NULL,
     AccountConfirmedOccurredAtUtc DATETIME2(3) NULL;
-ALTER TABLE finance.SmsTransaction ADD CONSTRAINT CK_Transaction_AccountConfirmation
+-- Compile the constraint after the new columns exist, in the same transaction.
+EXEC(N'ALTER TABLE finance.SmsTransaction ADD CONSTRAINT CK_Transaction_AccountConfirmation
     CHECK ((AccountConfirmedAtUtc IS NULL AND AccountConfirmedOccurredAtUtc IS NULL)
-        OR (AccountConfirmedAtUtc IS NOT NULL AND AccountId IS NOT NULL));
+        OR (AccountConfirmedAtUtc IS NOT NULL AND AccountId IS NOT NULL))');
 
 ALTER TABLE finance.AccountBalance ADD HasConflict BIT NOT NULL
     CONSTRAINT DF_AccountBalance_HasConflict DEFAULT (0);
