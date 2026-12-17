@@ -27,20 +27,33 @@ jobs:
       - name: Install Android emulator and test image
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "emulator" "platform-tools" "system-images;android-35;google_apis;x86_64"
-          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name sms-read-ci --package "system-images;android-35;google_apis;x86_64"
           sudo chmod a+rw /dev/kvm
       - name: Run Android storage integration tests
         working-directory: mobile/android
         timeout-minutes: 20
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/sms-read-android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           adb version
-          "$ANDROID_HOME/emulator/emulator" -avd sms-read-ci -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          adb start-server
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name sms-read-ci --package "system-images;android-35;google_apis;x86_64" --path "$ANDROID_AVD_HOME/sms-read-ci.avd" --device pixel_2 <<< "no"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" list avd
+          ls -la "$ANDROID_AVD_HOME"
+          test -f "$ANDROID_AVD_HOME/sms-read-ci.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx sms-read-ci
+          "$ANDROID_HOME/emulator/emulator" -avd sms-read-ci -port 5554 -accel on -cores 2 -memory 2048 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
           emulator_pid=$!
           trap 'status=$?; if [ "$status" -ne 0 ]; then tail -100 "$RUNNER_TEMP/emulator.log" || true; fi; kill "$emulator_pid" 2>/dev/null || true; exit "$status"' EXIT
-          timeout 300 adb wait-for-device
-          timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do sleep 5; done'
-          adb shell input keyevent 82
+          deadline=$((SECONDS + 300))
+          until [ "$(timeout 10 adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do
+            kill -0 "$emulator_pid" 2>/dev/null || { echo "Emulator exited before boot"; exit 1; }
+            if [ "$SECONDS" -ge "$deadline" ]; then echo "Emulator boot timed out"; adb devices -l; exit 1; fi
+            sleep 5
+          done
+          adb -s emulator-5554 shell input keyevent 82
           gradle --no-daemon connectedDebugAndroidTest
       - name: Upload storage test results
         if: always()
