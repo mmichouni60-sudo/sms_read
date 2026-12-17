@@ -48,6 +48,15 @@ class BankSmsParserTest {
         }
     }
 
+    @Test fun doesNotTruncateTwoDigitJalaliDayOrMatchInvalidDay() {
+        val prefix = "بانک ملی واریز مبلغ: 100 ریال "
+        assertEquals("1405/08/25 12:30", BankSmsParser.parse("BANK", prefix + "1405/08/25 12:30")?.dateText)
+        assertEquals("1405/8/9 9:05", BankSmsParser.parse("BANK", prefix + "1405/8/9 9:05")?.dateText)
+        val invalid = BankSmsParser.parse("BANK", prefix + "1405/08/32 12:30")
+        assertNotNull(invalid)
+        assertNull(invalid?.dateText)
+    }
+
     @Test fun recognizesAdditionalBanksFromSender() {
         val fixtures = mapOf(
             Bank.PARSIAN to "Bank Parsian",
