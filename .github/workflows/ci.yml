@@ -76,3 +76,37 @@ jobs:
       - run: pip install -r server/requirements.txt httpx
       - run: python -m compileall -q server
       - run: python -m unittest discover -s server/tests -v
+  sqlserver-integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r server/requirements.txt httpx
+      - name: Ensure Microsoft ODBC Driver 18
+        run: |
+          if ! python -c "import pyodbc; assert 'ODBC Driver 18 for SQL Server' in pyodbc.drivers()"; then
+            . /etc/os-release
+            curl -fsSL "https://packages.microsoft.com/config/ubuntu/$VERSION_ID/packages-microsoft-prod.deb" -o "$RUNNER_TEMP/packages-microsoft-prod.deb"
+            sudo dpkg -i "$RUNNER_TEMP/packages-microsoft-prod.deb"
+            sudo apt-get update -q
+            sudo ACCEPT_EULA=Y apt-get install -y msodbcsql18
+          fi
+          python -c "import pyodbc; assert 'ODBC Driver 18 for SQL Server' in pyodbc.drivers()"
+      - name: Start isolated SQL Server 2022
+        run: |
+          export MSSQL_SA_PASSWORD="CiOnlyAa1!$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
+          echo "::add-mask::$MSSQL_SA_PASSWORD"
+          echo "SMS_READ_TEST_SQL_PASSWORD=$MSSQL_SA_PASSWORD" >> "$GITHUB_ENV"
+          docker run --detach --name sms-read-ci-db -e ACCEPT_EULA=Y -e MSSQL_PID=Developer -e MSSQL_SA_PASSWORD -p 127.0.0.1:14339:1433 mcr.microsoft.com/mssql/server:2022-latest
+      - name: Run real SQL Server integration tests
+        env:
+          SMS_READ_SQL_INTEGRATION: '1'
+        run: python -m unittest discover -s server/tests -p test_sqlserver_integration.py -v
+      - name: SQL Server diagnostics and cleanup
+        if: always()
+        run: |
+          docker logs --tail 80 sms-read-ci-db || true
+          docker rm -f sms-read-ci-db || true

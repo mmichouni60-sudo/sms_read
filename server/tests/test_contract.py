@@ -31,6 +31,15 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(canonical_hash(item), canonical_hash(item.model_copy()))
         self.assertNotEqual(canonical_hash(item), canonical_hash(item.model_copy(update={"raw_sms": "changed"})))
 
+    def test_sql_bigint_and_bank_code_limits(self):
+        base = dict(event_id=uuid4(), timestamp_source="RECEIVED", received_at_utc="2026-01-01T00:00:00Z", sender="TEST", raw_sms="synthetic")
+        for field in ("amount_irr", "balance_irr"):
+            with self.subTest(field=field), self.assertRaises(ValidationError):
+                TransactionIn(**base, **{field: 2**63})
+            self.assertEqual(getattr(TransactionIn(**base, **{field: 2**63-1}), field), 2**63-1)
+        with self.assertRaises(ValidationError):
+            TransactionIn(**base, bank_code="")
+
     def test_timezone_required(self):
         with self.assertRaises(ValidationError):
             TransactionIn(event_id=uuid4(), timestamp_source="RECEIVED", received_at_utc="2026-01-01T00:00:00", sender="TEST", raw_sms="synthetic")
