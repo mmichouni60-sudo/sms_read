@@ -3,7 +3,7 @@ package com.smsread.app.sms
 import java.math.BigInteger
 
 enum class Direction { DEPOSIT, WITHDRAWAL }
-enum class Bank { MELLI, MELLAT, SADERAT }
+enum class Bank { MELLI, MELLAT, SADERAT, PARSIAN, SAMAN, PASARGAD, TEJARAT, KESHAVARZI }
 data class ParsedSms(
     val bank: Bank,
     val direction: Direction,
@@ -23,7 +23,12 @@ object BankSmsParser {
     private val banks = mapOf(
         Bank.MELLI to listOf("بانک ملی", "بانك ملي", "bank melli"),
         Bank.MELLAT to listOf("بانک ملت", "بانك ملت", "bank mellat"),
-        Bank.SADERAT to listOf("بانک صادرات", "بانك صادرات", "bank saderat")
+        Bank.SADERAT to listOf("بانک صادرات", "بانك صادرات", "bank saderat"),
+        Bank.PARSIAN to listOf("بانک پارسیان", "bank parsian"),
+        Bank.SAMAN to listOf("بانک سامان", "bank saman"),
+        Bank.PASARGAD to listOf("بانک پاسارگاد", "bank pasargad"),
+        Bank.TEJARAT to listOf("بانک تجارت", "bank tejarat"),
+        Bank.KESHAVARZI to listOf("بانک کشاورزی", "bank keshavarzi")
     )
     private val amount = Regex("""(?:مبلغ|مبلغ تراکنش)\s*[:：]?\s*([0-9][0-9,٬،]*)\s*(ریال|تومان)""")
     private val balance = Regex("""(?:مانده|موجودی)\s*[:：]?\s*([0-9][0-9,٬،]*)\s*(ریال|تومان)""")

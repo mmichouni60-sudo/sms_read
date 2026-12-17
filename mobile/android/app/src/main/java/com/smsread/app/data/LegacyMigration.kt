@@ -3,6 +3,7 @@ package com.smsread.app.data
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
+import java.io.File
 
 internal object LegacyMigration {
     private const val TABLE = "sms_events"
@@ -11,8 +12,10 @@ internal object LegacyMigration {
         "bankCode", "direction", "amountIrr", "balanceIrr", "accountHint", "dateText",
         "parseStatus", "syncStatus", "attemptCount")
 
-    fun migrate(context: Context, target: SupportSQLiteDatabase) {
-        val file = context.getDatabasePath("sms_read.db")
+    fun migrate(context: Context, target: SupportSQLiteDatabase) =
+        migrate(context.getDatabasePath("sms_read.db"), target)
+
+    internal fun migrate(file: File, target: SupportSQLiteDatabase) {
         if (!file.exists()) return
         target.beginTransaction()
         try {

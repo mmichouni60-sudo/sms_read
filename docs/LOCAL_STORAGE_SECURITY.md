@@ -4,4 +4,8 @@ New installations use SQLCipher with a random 256-bit passphrase wrapped by an A
 
 Legacy schema version 1 is copied from `sms_read.db` into an empty encrypted Room database. Copy, row-count verification, field-by-field comparison and a durable completion marker run in one destination transaction. A failure rolls back the copy. A nonempty destination without a completion marker is rejected. The original is retained, and remains plaintext; this is a release blocker, not a fully secure migration. Do not delete the original manually or downgrade to a version that writes to it.
 
-Release gate: test migration, interrupted migration, WAL recovery, key loss and reopen on Android devices; implement verified retirement of legacy plaintext files and backup/device-transfer exclusions. CI compilation alone does not establish encryption or migration correctness.
+Android 12+ backup and device-transfer rules explicitly exclude all app storage domains; earlier versions have backup disabled. Device/OEM behavior still requires verification.
+
+The Android instrumentation suite exercises migration with full and nullable fields, encrypted reopen, idempotency, transaction rollback and retry after a forced insert failure, unsupported source version, nonempty destination rejection, and a committed WAL row. It uses isolated synthetic test databases. CI must run these tests on an emulator rather than only compile them.
+
+Release gate: verify the instrumentation results, test upgrade, actual process interruption, key loss, backup/device transfer and recovery on real Android devices; implement verified retirement of legacy plaintext files. Do not equate emulator or compilation success with production release readiness.

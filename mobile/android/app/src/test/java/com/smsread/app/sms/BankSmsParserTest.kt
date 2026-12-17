@@ -26,6 +26,48 @@ class BankSmsParserTest {
         assertEquals("****1234", result?.accountHint)
     }
 
+    @Test fun parsesAllFiveAdditionalBanksFromMessage() {
+        val fixtures = mapOf(
+            Bank.PARSIAN to "بانک پارسیان",
+            Bank.SAMAN to "بانک سامان",
+            Bank.PASARGAD to "بانک پاسارگاد",
+            Bank.TEJARAT to "بانک تجارت",
+            Bank.KESHAVARZI to "بانک کشاورزی"
+        )
+        for ((bank, name) in fixtures) {
+            val raw = "$name برداشت مبلغ: ۱۲٬۳۴۵ ریال مانده: ۵۰٬۰۰۰ ریال کارت: ****9876 1405/08/25 12:30"
+            val result = BankSmsParser.parse("BANK", raw)
+            assertNotNull(name, result)
+            assertEquals(bank, result!!.bank)
+            assertEquals(Direction.WITHDRAWAL, result.direction)
+            assertEquals(12345L, result.amountIrr)
+            assertEquals(50000L, result.balanceIrr)
+            assertEquals("****9876", result.accountHint)
+            assertEquals("1405/08/25 12:30", result.dateText)
+            assertEquals(raw, result.rawText)
+        }
+    }
+
+    @Test fun recognizesAdditionalBanksFromSender() {
+        val fixtures = mapOf(
+            Bank.PARSIAN to "Bank Parsian",
+            Bank.SAMAN to "Bank Saman",
+            Bank.PASARGAD to "Bank Pasargad",
+            Bank.TEJARAT to "Bank Tejarat",
+            Bank.KESHAVARZI to "Bank Keshavarzi"
+        )
+        for ((bank, sender) in fixtures) {
+            val result = BankSmsParser.parse(sender, "واریز مبلغ: 100 تومان")
+            assertEquals(bank, result?.bank)
+            assertEquals(Direction.DEPOSIT, result?.direction)
+            assertEquals(1000L, result?.amountIrr)
+        }
+    }
+
+    @Test fun rejectsConflictBetweenAdditionalBankSenderAndMessage() {
+        assertNull(BankSmsParser.parse("Bank Saman", "بانک پارسیان واریز مبلغ: 100 تومان"))
+    }
+
     @Test fun rejectsUnknownUnitAndAmbiguity() {
         assertNull(BankSmsParser.parse("BANK", "بانک ملی برداشت مبلغ: 1000"))
         assertNull(BankSmsParser.parse("BANK", "بانک ملی بانک ملت برداشت مبلغ: 1000 ریال"))
