@@ -2,10 +2,12 @@ package com.smsread.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.os.Bundle
 import android.text.InputType
 import android.widget.*
 import com.smsread.app.sync.*
+import com.smsread.app.data.LegacyRetirement
 import kotlinx.coroutines.*
 import java.util.UUID
 
@@ -41,7 +43,59 @@ class MainActivity : Activity() {
             }
         }
         listOf(status, endpoint, token, consent, register, permission).forEach { layout.addView(it) }
+        val storageStatus = TextView(this)
+        val retireLegacy = Button(this).apply {
+            text = "بررسی و حذف دیتابیس قدیمی"
+            isEnabled = false
+        }
+        layout.addView(storageStatus)
+        layout.addView(retireLegacy)
         layout.addView(accounts.view)
+        fun inspectLegacyStorage() {
+            scope.launch {
+                try {
+                    val exists = withContext(Dispatchers.IO) { LegacyRetirement.hasArtifacts(applicationContext) }
+                    storageStatus.text = if (exists) "نسخه قدیمی بدون رمزنگاری یافت شد" else "فایل دیتابیس قدیمی یافت نشد"
+                    retireLegacy.isEnabled = exists
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    storageStatus.text = "بررسی فایل‌های قدیمی ناموفق بود؛ اطلاعات را دستی حذف نکنید"
+                    retireLegacy.isEnabled = false
+                }
+            }
+        }
+        inspectLegacyStorage()
+        retireLegacy.setOnClickListener {
+            val dialog = AlertDialog.Builder(this).setTitle("حذف نسخه قدیمی؟")
+                .setMessage("پس از بررسی مجدد تمام رکوردها در دیتابیس رمزگذاری‌شده، فقط فایل‌های قدیمی برنامه حذف می‌شوند. پیامک‌های گوشی و داده‌های فعلی حذف نمی‌شوند. این عملیات برگشت‌پذیر نیست و حذف فیزیکی غیرقابل‌بازیابی از حافظه فلش را تضمین نمی‌کند.")
+                .setNegativeButton("انصراف", null)
+                .setPositiveButton("بررسی و حذف", null).create()
+            dialog.setOnShowListener {
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                    dialog.dismiss()
+                    retireLegacy.isEnabled = false
+                    storageStatus.text = "در حال بررسی نسخه رمزگذاری‌شده و فایل‌های قدیمی…"
+                    scope.launch {
+                        try {
+                            val result = withContext(NonCancellable + Dispatchers.IO) {
+                                LegacyRetirement.retire(applicationContext)
+                            }
+                            storageStatus.text = if (result.removedArtifacts > 0) {
+                                "پاک‌سازی فایل‌های قدیمی انجام شد؛ ${result.rows} رکورد بررسی شد"
+                            } else "فایل قدیمی یافت نشد"
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            storageStatus.text = "پاک‌سازی تأیید یا کامل نشد. دوباره تلاش کنید؛ اطلاعات را دستی حذف نکنید."
+                            retireLegacy.isEnabled = true
+                        }
+                    }
+                }
+            }
+            dialog.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            dialog.show()
+        }
         setContentView(ScrollView(this).apply { addView(layout) })
         fun lockRegistration() {
             endpoint.isEnabled = false

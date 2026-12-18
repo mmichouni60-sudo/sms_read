@@ -198,4 +198,189 @@ class LegacyMigrationTest {
         assertEquals(0L, count(target()))
         assertFalse(markerExists(target()))
     }
+
+    private fun migrated() {
+        legacy().use {
+            it.execSQL(insertSql, full)
+            it.execSQL(insertSql, nullable)
+        }
+        LegacyMigration.migrate(source, target())
+    }
+
+    private fun retirementMarkerExists(): Boolean =
+        target().query("SELECT name FROM storage_migration WHERE name='legacy_retirement_verified_v1'")
+            .use { it.moveToFirst() }
+
+    @Test fun retirementRetainsEncryptedRowsAndAdvancedSyncState() {
+        migrated()
+        target().execSQL("UPDATE sms_events SET syncStatus='ACKED',attemptCount=5 WHERE eventId='a'")
+        target().execSQL(insertSql, arrayOf<Any?>("c", "BANK", "new", 1760000000002L,
+            "MELLI", "DEPOSIT", 100L, null, null, null, "PARSED", "PENDING", 0))
+        val result = LegacyRetirement.retire(source, target())
+        assertEquals(2L, result.rows)
+        assertTrue(result.removedArtifacts >= 1)
+        assertFalse(source.exists())
+        assertTrue(retirementMarkerExists())
+        assertEquals(3L, count(target()))
+        database?.close()
+        database = null
+        target().query("SELECT syncStatus,attemptCount FROM sms_events WHERE eventId='a'").use {
+            assertTrue(it.moveToFirst())
+            assertEquals("ACKED", it.getString(0))
+            assertEquals(5, it.getInt(1))
+        }
+        assertEquals(0, LegacyRetirement.retire(source, target()).removedArtifacts)
+    }
+
+    @Test fun retirementRequiresCompletedMigration() {
+        legacy().use { it.execSQL(insertSql, full) }
+        val original = source.readBytes()
+        expectFailure { LegacyRetirement.retire(source, target()) }
+        assertArrayEquals(original, source.readBytes())
+        assertEquals(0L, count(target()))
+    }
+
+    @Test fun retirementRejectsMissingOrTamperedEncryptedRecord() {
+        migrated()
+        target().execSQL("UPDATE sms_events SET rawText='changed' WHERE eventId='a'")
+        expectFailure { LegacyRetirement.retire(source, target()) }
+        assertTrue(source.exists())
+        assertFalse(retirementMarkerExists())
+        target().execSQL("DELETE FROM sms_events WHERE eventId='a'")
+        expectFailure { LegacyRetirement.retire(source, target()) }
+        assertTrue(source.exists())
+        assertFalse(retirementMarkerExists())
+    }
+
+    @Test fun retirementRejectsUnpreservedSyncProgress() {
+        migrated()
+        target().execSQL("UPDATE sms_events SET attemptCount=1 WHERE eventId='a'")
+        expectFailure { LegacyRetirement.retire(source, target()) }
+        assertTrue(source.exists())
+        assertFalse(retirementMarkerExists())
+        target().execSQL("UPDATE sms_events SET attemptCount=3,syncStatus='PENDING' WHERE eventId='b'")
+        target().execSQL("UPDATE sms_events SET attemptCount=3 WHERE eventId='a'")
+        expectFailure { LegacyRetirement.retire(source, target()) }
+        assertTrue(source.exists())
+    }
+
+    @Test fun retirementBlocksNewLegacyRowsAfterCopy() {
+        migrated()
+        SQLiteDatabase.openDatabase(source.path, null, SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL(insertSql, arrayOf<Any?>("d", "BANK", "new legacy", 1760000000003L,
+                "MELLAT", "DEPOSIT", 42L, null, null, null, "PARSED", "PENDING", 0))
+        }
+        expectFailure { LegacyRetirement.retire(source, target()) }
+        assertTrue(source.exists())
+        assertEquals(2L, count(target()))
+        assertFalse(retirementMarkerExists())
+    }
+
+    @Test fun retirementDoesNotRemoveUnexpectedLegacyTablesOrFiles() {
+        migrated()
+        val extra = File(source.path + "-unexpected")
+        try {
+            extra.writeText("synthetic")
+            expectFailure { LegacyRetirement.retire(source, target()) }
+            assertTrue(extra.exists())
+            assertTrue(source.exists())
+            assertTrue(extra.delete())
+            SQLiteDatabase.openDatabase(source.path, null, SQLiteDatabase.OPEN_READWRITE).use {
+                it.execSQL("CREATE TABLE unexpected_data (value TEXT)")
+            }
+            expectFailure { LegacyRetirement.retire(source, target()) }
+            assertTrue(source.exists())
+            assertFalse(retirementMarkerExists())
+        } finally { extra.delete() }
+    }
+
+    @Test fun interruptedRetirementCanResumeAfterReopen() {
+        migrated()
+        expectFailure { LegacyRetirement.retire(source, target()) { false } }
+        assertTrue(source.exists())
+        assertTrue(retirementMarkerExists())
+        assertEquals(2L, count(target()))
+        database?.close()
+        database = null
+        assertTrue(retirementMarkerExists())
+        val result = LegacyRetirement.retire(source, target())
+        assertEquals(2L, result.rows)
+        assertFalse(source.exists())
+        assertEquals(2L, count(target()))
+    }
+
+    @Test fun resumedRetirementRechecksEncryptedRows() {
+        migrated()
+        expectFailure { LegacyRetirement.retire(source, target()) { false } }
+        target().execSQL("DELETE FROM sms_events WHERE eventId='a'")
+        expectFailure { LegacyRetirement.retire(source, target()) }
+        assertTrue(source.exists())
+        assertTrue(retirementMarkerExists())
+    }
+
+    @Test fun resumedRetirementRejectsChangedSourceEvenIfTargetStillMatches() {
+        migrated()
+        expectFailure { LegacyRetirement.retire(source, target()) { false } }
+        assertTrue(retirementMarkerExists())
+        SQLiteDatabase.openDatabase(source.path, null, SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("UPDATE sms_events SET rawText='modified' WHERE eventId='a'")
+        }
+        expectFailure { LegacyRetirement.retire(source, target()) }
+        assertTrue(source.exists())
+        assertEquals(2L, count(target()))
+    }
+
+    @Test fun orphanSidecarWithoutAuthorizationIsRetained() {
+        migrated()
+        assertTrue(source.delete())
+        val wal = File(source.path + "-wal")
+        try {
+            wal.writeText("synthetic orphan")
+            expectFailure { LegacyRetirement.retire(source, target()) }
+            assertEquals("synthetic orphan", wal.readText())
+            assertFalse(retirementMarkerExists())
+        } finally { wal.delete() }
+    }
+
+    @Test fun retirementHandlesOfflineWalSnapshotAndPartialFileDeletion() {
+        // Simulate process interruption with committed WAL content copied to an
+        // offline fixture. No live writer ever accesses the retirement source.
+        val writerFile = File(source.path + ".writer")
+        try {
+            SQLiteDatabase.openOrCreateDatabase(writerFile, null).use { writer ->
+                writer.execSQL("""CREATE TABLE sms_events (
+                    eventId TEXT NOT NULL PRIMARY KEY, sender TEXT NOT NULL, rawText TEXT NOT NULL,
+                    receivedAtMillis INTEGER NOT NULL, bankCode TEXT, direction TEXT, amountIrr INTEGER,
+                    balanceIrr INTEGER, accountHint TEXT, dateText TEXT, parseStatus TEXT NOT NULL,
+                    syncStatus TEXT NOT NULL, attemptCount INTEGER NOT NULL)""".trimIndent())
+                writer.version = 1
+                assertTrue(writer.enableWriteAheadLogging())
+                writer.execSQL(insertSql, full)
+                writerFile.copyTo(source)
+                File(writerFile.path + "-wal").copyTo(File(source.path + "-wal"))
+            }
+            LegacyMigration.migrate(source, target())
+            assertEquals(1L, count(target()))
+            // Fail after main-file unlink if auxiliary files remain. If the
+            // SQLite reader already removed them, the verified cleanup is complete.
+            var failedSidecar = false
+            try {
+                LegacyRetirement.retire(source, target()) { file ->
+                    if (file == source) file.delete() else {
+                        failedSidecar = true
+                        false
+                    }
+                }
+            } catch (e: Exception) {
+                if (!failedSidecar) throw e
+            }
+            assertFalse(source.exists())
+            assertTrue(retirementMarkerExists())
+            val result = LegacyRetirement.retire(source, target())
+            if (failedSidecar) assertEquals(1L, result.rows)
+            assertFalse(File(source.path + "-wal").exists())
+            assertFalse(File(source.path + "-shm").exists())
+            assertEquals(1L, count(target()))
+        } finally { SQLiteDatabase.deleteDatabase(writerFile) }
+    }
 }

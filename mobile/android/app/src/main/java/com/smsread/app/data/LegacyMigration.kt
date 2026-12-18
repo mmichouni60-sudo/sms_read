@@ -69,6 +69,6 @@ internal object LegacyMigration {
         } finally {
             target.endTransaction()
         }
-        // Keep the original until device-level migration and recovery tests are approved.
+        // Original remains until explicit, separately verified retirement by the user.
     }
 }
