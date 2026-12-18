@@ -56,6 +56,26 @@ internal object PersianTransactionTime {
         return utc.toString()
     }
 
+    /** Validate a reported Persian date, not an authenticated transaction time.
+     * Date-only input remains date-only; noon is used only to validate the civil day.
+     */
+    fun validatedReportedDate(value: String?, received: Instant): String? {
+        if (value.isNullOrBlank()) return null
+        return try {
+            val normalized = latinDigits(value.trim())
+            if (normalized.matches(Regex("""[0-9]{4}/[0-9]{1,2}/[0-9]{1,2}"""))) {
+                val instant = Instant.parse(toUtc(normalized + " 12:00", received.plusSeconds(86400)))
+                if (instant.atZone(iran).toLocalDate().isAfter(received.atZone(iran).toLocalDate())) null
+                else normalized
+            } else {
+                toUtc(normalized, received)
+                normalized
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /** Format server UTC/offset timestamp in the Persian calendar, independent of phone location. */
     fun format(value: String?): String? {
         if (value.isNullOrBlank()) return null

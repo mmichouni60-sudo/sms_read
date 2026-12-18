@@ -2,6 +2,8 @@ package com.smsread.app.data
 
 import android.content.Context
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
 @Entity(tableName = "sms_events", indices = [Index(value = ["receivedAtMillis"])])
@@ -18,7 +20,8 @@ data class SmsEvent(
     val dateText: String?,
     val parseStatus: String,
     val syncStatus: String = "PENDING",
-    val attemptCount: Int = 0
+    val attemptCount: Int = 0,
+    @ColumnInfo(defaultValue = "'1'") val parserVersion: String = "1"
 )
 
 @Dao
@@ -39,10 +42,16 @@ interface SmsEventDao {
     suspend fun recordAttempt(ids: List<String>)
 }
 
-@Database(entities = [SmsEvent::class], version = 1, exportSchema = true)
+@Database(entities = [SmsEvent::class], version = 2, exportSchema = true)
 abstract class SmsDatabase : RoomDatabase() {
     abstract fun events(): SmsEventDao
     companion object {
+        internal val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Preserve the exact old wire payload for pending/previously sent events.
+                db.execSQL("ALTER TABLE sms_events ADD COLUMN parserVersion TEXT NOT NULL DEFAULT '1'")
+            }
+        }
         @Volatile private var instance: SmsDatabase? = null
         fun get(context: Context): SmsDatabase =
             instance ?: synchronized(this) {
@@ -52,6 +61,7 @@ abstract class SmsDatabase : RoomDatabase() {
                     val secret = DatabaseKey.loadOrCreate(app)
                     Room.databaseBuilder(app, SmsDatabase::class.java, "sms_read_encrypted.db")
                         .openHelperFactory(SupportOpenHelperFactory(secret))
+                        .addMigrations(MIGRATION_1_2)
                         .build().also { database ->
                             try {
                                 LegacyMigration.migrate(app, database.openHelper.writableDatabase)

@@ -93,6 +93,9 @@ class LegacyMigrationTest {
         LegacyMigration.migrate(source, target())
         assertEquals(2L, count(target()))
         assertTrue(markerExists(target()))
+        target().query("SELECT DISTINCT parserVersion FROM sms_events").use {
+            assertTrue(it.moveToFirst()); assertEquals("1", it.getString(0)); assertFalse(it.moveToNext())
+        }
         assertTrue(source.exists())
         database?.close()
         database = null

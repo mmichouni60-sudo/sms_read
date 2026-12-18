@@ -4,7 +4,6 @@ import com.smsread.app.data.SmsEvent
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URL
-import java.time.Instant
 import java.util.UUID
 import javax.net.ssl.HttpsURLConnection
 import kotlinx.coroutines.Dispatchers
@@ -36,23 +35,7 @@ class SyncApiClient(private val credentials: SyncCredentials) {
             connection.setRequestProperty("Authorization", "Bearer " + credentials.accessToken)
             connection.setRequestProperty("X-Device-Id", credentials.deviceId)
             val items = JSONArray()
-            events.forEach { event ->
-                items.put(JSONObject().apply {
-                    put("event_id", event.eventId)
-                    put("bank_code", event.bankCode ?: JSONObject.NULL)
-                    put("direction", event.direction ?: JSONObject.NULL)
-                    put("amount_irr", event.amountIrr ?: JSONObject.NULL)
-                    put("balance_irr", event.balanceIrr ?: JSONObject.NULL)
-                    put("account_hint", event.accountHint ?: JSONObject.NULL)
-                    put("occurred_at_utc", JSONObject.NULL)
-                    put("occurred_at_jalali", JSONObject.NULL)
-                    put("timestamp_source", "RECEIVED")
-                    put("received_at_utc", Instant.ofEpochMilli(event.receivedAtMillis).toString())
-                    put("sender", event.sender)
-                    put("raw_sms", event.rawText)
-                    put("parser_version", "1")
-                })
-            }
+            events.forEach { event -> items.put(SyncPayload.transaction(event)) }
             val body = JSONObject().put("transactions", items).toString().toByteArray(Charsets.UTF_8)
             connection.setFixedLengthStreamingMode(body.size)
             connection.outputStream.use { it.write(body) }
