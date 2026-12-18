@@ -3,7 +3,7 @@
 Offline-first Android personal finance tracker for Iranian bank SMS.
 
 ## Stack
-- Android: Kotlin, Room, WorkManager, SMS BroadcastReceiver
+- Android: Kotlin, Room, SQLCipher, WorkManager, SMS BroadcastReceiver
 - API: Python FastAPI, SQL Server, Apache reverse proxy
 - Dates: UTC instants for ordering; Jalali/Shamsi for presentation
 
@@ -12,11 +12,12 @@ Offline-first Android personal finance tracker for Iranian bank SMS.
 - [Architecture and sync](docs/ARCHITECTURE.md)
 - [API contract](docs/API.md)
 - [SQL Server schema](database/sqlserver/001_initial.sql)
+- [Server development setup](server/README.md)
+- [Bank parser validation](docs/BANK_PARSER_VALIDATION.md)
+- [Android APK download and physical-device checklist (Persian)](docs/ANDROID_TEST_GUIDE.fa.md)
 
-## Development order
-1. Run and review SQL schema on a **development database**.
-2. Build authenticated API and idempotent batch ingestion.
-3. Build Android receiver, parser fixtures and local Room outbox.
-4. Connect WorkManager sync and test offline/duplicate/out-of-order scenarios.
+## Development status
 
-> Status: architecture, schema and API contract only. Android and API runtime are not implemented yet.
+Phase 5 is under validation on the secure-sync development branch. The Android offline screen shows read-only encrypted local transaction metadata, counts and sync states without device enrollment; a separate parser preview neither persists nor sends data. Version 0.1.2 adds narrowly matched Mellat, Pasargad, Saderat and Refah SMS layouts with per-bank unit confirmation and incomplete reported dates; apply SQL migration 005 for Refah before syncing. Android and server prototypes include encrypted storage, device enrollment, reliable batch sync and explicit account/balance confirmation and correction. GitHub Actions validates Android unit, lint and emulator tests, Python tests and isolated SQL Server integration. On pushes, the tested debug APK is published as a workflow artifact only when all three test jobs have succeeded.
+
+The APK is for isolated testing, not production. Real-bank templates and physical-device behavior still require validation. See the Android test guide and server limitations before installing or connecting a device.

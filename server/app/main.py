@@ -8,9 +8,13 @@ from .config import config
 from .db import connect
 from .models import BatchIn, BatchOut, ItemResult, TransactionIn
 from .security import Identity, authenticate
+from .device_auth import router as device_auth_router
+from .accounts import router as accounts_router
 
 app = FastAPI(title="SMS Read API", version="0.1.0")
 logger = logging.getLogger(__name__)
+app.include_router(device_auth_router)
+app.include_router(accounts_router)
 
 @app.get("/health")
 def health():
@@ -28,6 +32,9 @@ def utc_naive(value):
     return value.astimezone(timezone.utc).replace(tzinfo=None)
 
 def insert_one(cursor, identity: Identity, item: TransactionIn, cipher: Fernet) -> ItemResult:
+    cursor.execute("SELECT 1 FROM finance.Device WITH (UPDLOCK,HOLDLOCK) WHERE DeviceId=? AND UserId=? AND RevokedAtUtc IS NULL", str(identity.device_id), str(identity.user_id))
+    if cursor.fetchone() is None:
+        return ItemResult(event_id=item.event_id, status="rejected", code="DEVICE_NOT_REGISTERED")
     event_id = str(item.event_id)
     digest = canonical_hash(item)
     cursor.execute(
@@ -54,14 +61,15 @@ def insert_one(cursor, identity: Identity, item: TransactionIn, cipher: Fernet) 
         INSERT INTO finance.SmsTransaction
         (UserId,DeviceId,EventId,AccountId,BankCode,Direction,AmountIrr,BalanceIrr,
          OccurredAtUtc,OccurredAtJalali,TimestampSource,ReceivedAtUtc,SenderCipher,
-         RawSmsCipher,PayloadHash,ParserVersion,ParseStatus,Confidence)
-        VALUES (?,?,?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+         RawSmsCipher,PayloadHash,ParserVersion,ParseStatus,Confidence,AccountHintCipher)
+        VALUES (?,?,?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     """, str(identity.user_id), str(identity.device_id), event_id, item.bank_code,
          item.direction.value if item.direction else None, item.amount_irr, item.balance_irr,
          utc_naive(item.occurred_at_utc), item.occurred_at_jalali, item.timestamp_source,
          utc_naive(item.received_at_utc), cipher.encrypt(item.sender.encode("utf-8")),
          cipher.encrypt(item.raw_sms.encode("utf-8")), pyodbc_binary(digest),
-         item.parser_version, "PARSED" if parsed else "REVIEW", item.confidence)
+         item.parser_version, "PARSED" if parsed else "REVIEW", item.confidence,
+         cipher.encrypt(item.account_hint.encode("utf-8")) if item.account_hint else None)
     return ItemResult(event_id=item.event_id, status="accepted")
 
 def pyodbc_binary(value: bytes):

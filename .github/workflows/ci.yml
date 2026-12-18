@@ -1,0 +1,178 @@
+name: Phase 5 CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install required Android SDK packages
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - run: gradle --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest lintDebug
+        working-directory: mobile/android
+      - name: Print full lint report
+        if: always()
+        run: |
+          report=mobile/android/app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt
+          if test -f "$report"; then cat "$report"; fi
+      - name: Install Android emulator and test image
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "emulator" "platform-tools" "system-images;android-35;google_apis;x86_64"
+          sudo chmod a+rw /dev/kvm
+      - name: Run Android storage integration tests
+        working-directory: mobile/android
+        timeout-minutes: 20
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/sms-read-android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          adb version
+          adb start-server
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name sms-read-ci --package "system-images;android-35;google_apis;x86_64" --path "$ANDROID_AVD_HOME/sms-read-ci.avd" --device pixel_2 <<< "no"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" list avd
+          ls -la "$ANDROID_AVD_HOME"
+          test -f "$ANDROID_AVD_HOME/sms-read-ci.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx sms-read-ci
+          "$ANDROID_HOME/emulator/emulator" -avd sms-read-ci -port 5554 -accel on -cores 2 -memory 2048 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'status=$?; if [ "$status" -ne 0 ]; then tail -100 "$RUNNER_TEMP/emulator.log" || true; fi; kill "$emulator_pid" 2>/dev/null || true; exit "$status"' EXIT
+          deadline=$((SECONDS + 300))
+          until [ "$(timeout 10 adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do
+            kill -0 "$emulator_pid" 2>/dev/null || { echo "Emulator exited before boot"; exit 1; }
+            if [ "$SECONDS" -ge "$deadline" ]; then echo "Emulator boot timed out"; adb devices -l; exit 1; fi
+            sleep 5
+          done
+          adb -s emulator-5554 shell input keyevent 82
+          gradle --no-daemon connectedDebugAndroidTest
+          # Install the exact binary that will be delivered, on the disposable emulator.
+          adb -s emulator-5554 install -r app/build/outputs/apk/debug/app-debug.apk
+          adb -s emulator-5554 shell pm clear com.smsread.app | grep -Fx Success
+          adb -s emulator-5554 shell am start -W -n com.smsread.app/.MainActivity | tee "$RUNNER_TEMP/launch.txt"
+          grep -Eq '^Status: ok' "$RUNNER_TEMP/launch.txt"
+          sleep 3
+          adb -s emulator-5554 shell pidof com.smsread.app
+      - name: Prepare verified debug APK
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/apk-staging"
+          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/apk-staging/sms-read-debug.apk"
+          cp docs/ANDROID_TEST_GUIDE.fa.md "$RUNNER_TEMP/apk-staging/ANDROID_TEST_GUIDE.fa.md"
+          cd "$RUNNER_TEMP/apk-staging"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs sms-read-debug.apk > signing-info.txt
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging sms-read-debug.apk > apk-info.txt
+          grep -E "^package: name='com[.]smsread[.]app' " apk-info.txt
+          grep -Fx "sdkVersion:'26'" apk-info.txt
+          {
+            printf 'commit=%s\n' "$GITHUB_SHA"
+            printf 'ref=%s\n' "$GITHUB_REF"
+            printf 'run_id=%s\n' "$GITHUB_RUN_ID"
+            printf 'android_run_attempt=%s\n' "$GITHUB_RUN_ATTEMPT"
+            printf 'variant=debug\n'
+            printf 'purpose=isolated physical-device testing only\n'
+          } > build-info.txt
+          sha256sum sms-read-debug.apk > SHA256SUMS
+      - name: Stage verified APK (not yet approved by all CI jobs)
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk-staging
+          path: ${{ runner.temp }}/apk-staging/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+      - name: Upload storage test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-test-results
+          path: |
+            mobile/android/app/build/test-results/testDebugUnitTest
+            mobile/android/app/build/outputs/androidTest-results
+            mobile/android/app/build/reports/androidTests
+            ${{ runner.temp }}/emulator.log
+          if-no-files-found: ignore
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r server/requirements.txt httpx
+      - run: python -m compileall -q server
+      - run: python -m unittest discover -s server/tests -v
+  sqlserver-integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r server/requirements.txt httpx
+      - name: Ensure Microsoft ODBC Driver 18
+        run: |
+          if ! python -c "import pyodbc; assert 'ODBC Driver 18 for SQL Server' in pyodbc.drivers()"; then
+            . /etc/os-release
+            curl -fsSL "https://packages.microsoft.com/config/ubuntu/$VERSION_ID/packages-microsoft-prod.deb" -o "$RUNNER_TEMP/packages-microsoft-prod.deb"
+            sudo dpkg -i "$RUNNER_TEMP/packages-microsoft-prod.deb"
+            sudo apt-get update -q
+            sudo ACCEPT_EULA=Y apt-get install -y msodbcsql18
+          fi
+          python -c "import pyodbc; assert 'ODBC Driver 18 for SQL Server' in pyodbc.drivers()"
+      - name: Start isolated SQL Server 2022
+        run: |
+          export MSSQL_SA_PASSWORD="CiOnlyAa1!$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
+          echo "::add-mask::$MSSQL_SA_PASSWORD"
+          echo "SMS_READ_TEST_SQL_PASSWORD=$MSSQL_SA_PASSWORD" >> "$GITHUB_ENV"
+          docker run --detach --name sms-read-ci-db -e ACCEPT_EULA=Y -e MSSQL_PID=Developer -e MSSQL_SA_PASSWORD -p 127.0.0.1:14339:1433 mcr.microsoft.com/mssql/server:2022-latest
+      - name: Run real SQL Server integration tests
+        env:
+          SMS_READ_SQL_INTEGRATION: '1'
+        run: python -m unittest discover -s server/tests -p test_sqlserver_integration.py -v
+      - name: SQL Server diagnostics and cleanup
+        if: always()
+        run: |
+          docker logs --tail 80 sms-read-ci-db || true
+          docker rm -f sms-read-ci-db || true
+  publish-test-apk:
+    name: Publish tested debug APK
+    needs: [android, server, sqlserver-integration]
+    if: ${{ success() && github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download staged APK from this run
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apk-staging
+          path: verified-apk
+      - name: Verify artifact checksum and source
+        working-directory: verified-apk
+        run: |
+          set -euo pipefail
+          grep -Fx "commit=$GITHUB_SHA" build-info.txt
+          grep -Fx "run_id=$GITHUB_RUN_ID" build-info.txt
+          sha256sum --strict -c SHA256SUMS
+          test -s signing-info.txt
+          test -s apk-info.txt
+          test -s ANDROID_TEST_GUIDE.fa.md
+      - name: Publish APK only after successful CI
+        uses: actions/upload-artifact@v4
+        with:
+          name: sms-read-test-apk-${{ github.sha }}
+          path: verified-apk/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
