@@ -24,8 +24,48 @@ data class SmsEvent(
     @ColumnInfo(defaultValue = "'1'") val parserVersion: String = "1"
 )
 
+/** Read-only projection. Raw SMS and sender are intentionally not loaded by the list. */
+data class LocalSmsSummary(
+    val eventId: String,
+    val receivedAtMillis: Long,
+    val bankCode: String?,
+    val direction: String?,
+    val amountIrr: Long?,
+    val balanceIrr: Long?,
+    val accountHint: String?,
+    val dateText: String?,
+    val parseStatus: String,
+    val syncStatus: String,
+    val attemptCount: Int
+)
+
+data class LocalSmsStats(
+    val total: Long,
+    val parsed: Long,
+    val pending: Long,
+    val acknowledged: Long,
+    val rejected: Long
+)
+
 @Dao
 interface SmsEventDao {
+    @Query("""SELECT COUNT(*) AS total,
+        COUNT(CASE WHEN parseStatus = 'PARSED' THEN 1 END) AS parsed,
+        COUNT(CASE WHEN syncStatus = 'PENDING' THEN 1 END) AS pending,
+        COUNT(CASE WHEN syncStatus = 'ACKED' THEN 1 END) AS acknowledged,
+        COUNT(CASE WHEN syncStatus = 'REJECTED' THEN 1 END) AS rejected
+        FROM sms_events""")
+    fun observeLocalStats(): kotlinx.coroutines.flow.Flow<LocalSmsStats>
+
+    @Query("""SELECT eventId, receivedAtMillis, bankCode, direction, amountIrr, balanceIrr,
+        accountHint, dateText, parseStatus, syncStatus, attemptCount
+        FROM sms_events
+        WHERE (:beforeMillis IS NULL OR receivedAtMillis < :beforeMillis
+            OR (receivedAtMillis = :beforeMillis AND eventId < :beforeId))
+        ORDER BY receivedAtMillis DESC, eventId DESC LIMIT :limit""")
+    fun observeLocalPage(beforeMillis: Long?, beforeId: String?, limit: Int):
+        kotlinx.coroutines.flow.Flow<List<LocalSmsSummary>>
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(event: SmsEvent)
 

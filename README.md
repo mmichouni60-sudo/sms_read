@@ -18,6 +18,6 @@ Offline-first Android personal finance tracker for Iranian bank SMS.
 
 ## Development status
 
-Phase 5 is under validation on the secure-sync development branch. Android and server prototypes include encrypted storage, device enrollment, reliable batch sync and explicit account/balance confirmation and correction. GitHub Actions validates Android unit, lint and emulator tests, Python tests and isolated SQL Server integration. On pushes, the tested debug APK is published as a workflow artifact only when all three test jobs have succeeded.
+Phase 5 is under validation on the secure-sync development branch. The Android offline screen (v0.1.1) shows read-only encrypted local transaction metadata, counts and sync states without device enrollment; a separate parser preview neither persists nor sends data. Android and server prototypes include encrypted storage, device enrollment, reliable batch sync and explicit account/balance confirmation and correction. GitHub Actions validates Android unit, lint and emulator tests, Python tests and isolated SQL Server integration. On pushes, the tested debug APK is published as a workflow artifact only when all three test jobs have succeeded.
 
 The APK is for isolated testing, not production. Real-bank templates and physical-device behavior still require validation. See the Android test guide and server limitations before installing or connecting a device.

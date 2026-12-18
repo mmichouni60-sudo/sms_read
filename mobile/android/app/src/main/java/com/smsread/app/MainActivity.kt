@@ -6,6 +6,9 @@ import android.app.AlertDialog
 import android.os.Bundle
 import android.text.InputType
 import android.widget.*
+import android.view.View
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.smsread.app.sync.*
 import com.smsread.app.data.LegacyRetirement
 import kotlinx.coroutines.*
@@ -13,13 +16,16 @@ import java.util.UUID
 
 class MainActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private lateinit var localSms: LocalSmsPanel
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         val store = SyncCredentialStore(applicationContext)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 32, 32, 32)
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            val padding = (16 * resources.displayMetrics.density).toInt()
+            setPadding(padding, padding, padding, padding)
         }
         val accounts = AccountsPanel(this, scope)
         val status = TextView(this)
@@ -42,7 +48,11 @@ class MainActivity : Activity() {
                 requestPermissions(arrayOf(Manifest.permission.RECEIVE_SMS), 100)
             }
         }
-        listOf(status, endpoint, token, consent, register, permission).forEach { layout.addView(it) }
+        localSms = LocalSmsPanel(this, scope)
+        layout.addView(permission)
+        layout.addView(localSms.view)
+        layout.addView(TextView(this).apply { text = "اتصال به سرور (اختیاری برای آزمایش آفلاین)"; textSize = 20f })
+        listOf(status, endpoint, token, consent, register).forEach { layout.addView(it) }
         val storageStatus = TextView(this)
         val retireLegacy = Button(this).apply {
             text = "بررسی و حذف دیتابیس قدیمی"
@@ -96,7 +106,16 @@ class MainActivity : Activity() {
             dialog.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
             dialog.show()
         }
-        setContentView(ScrollView(this).apply { addView(layout) })
+        val scroll = ScrollView(this).apply { addView(layout) }
+        // Android 15 edge-to-edge: keep controls away from system bars and keyboard.
+        ViewCompat.setOnApplyWindowInsetsListener(scroll) { view, insets ->
+            val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or
+                WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            insets
+        }
+        setContentView(scroll)
+        ViewCompat.requestApplyInsets(scroll)
         fun lockRegistration() {
             endpoint.isEnabled = false
             token.isEnabled = false
@@ -142,6 +161,22 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+    override fun onStart() {
+        super.onStart()
+        localSms.start()
+    }
+    override fun onResume() {
+        super.onResume()
+        localSms.updatePermission()
+    }
+    override fun onStop() {
+        localSms.stop()
+        super.onStop()
+    }
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 100) localSms.updatePermission()
     }
     override fun onDestroy() {
         scope.cancel()
