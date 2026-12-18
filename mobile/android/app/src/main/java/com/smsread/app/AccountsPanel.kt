@@ -52,7 +52,7 @@ class AccountsPanel(private val activity: Activity, private val scope: Coroutine
             transactionRows.removeAllViews()
             runAction { loadTransactions(null) }
         }
-        status.text = "مانده‌ها از پیامک و تأیید شما به دست می‌آیند؛ مانده زنده بانک نیستند."
+        status.text = "مانده‌ها از پیامک و تأیید شما به دست می‌آیند؛ مانده زنده بانک نیستند. زمان‌ها به وقت ایران هستند."
     }
 
     fun show() { view.visibility = View.VISIBLE }
@@ -65,12 +65,13 @@ class AccountsPanel(private val activity: Activity, private val scope: Coroutine
         text = label
         setOnClickListener { if (!busy) onClick() }
     }
-    private fun bank(code: String) = banks[code] ?: code
+    private fun bank(code: String?) = if (code == null) "نامشخص" else banks[code] ?: code
+    private fun date(value: String?) = PersianTransactionTime.format(value) ?: "نامشخص"
     private fun money(amount: Long?) = amount?.let { numberFormat.format(it) + " ریال" } ?: "نامشخص"
     private fun accountName(a: AccountSummary) =
         "${bank(a.bank)} — ${a.label ?: "بدون عنوان"} (${a.id.toString().take(8)})"
     private fun balanceText(a: AccountSummary) = when (a.status) {
-        "CONFIRMED_SMS" -> "${money(a.balance)} | زمان: ${a.asOf ?: "نامشخص"}"
+        "CONFIRMED_SMS" -> "${money(a.balance)} | زمان ایران: ${date(a.asOf)}"
         "CONFLICT" -> "تعارض مانده؛ نیازمند بررسی"
         "UNCONFIRMED" -> "مانده تأیید نشده"
         else -> "مانده تأییدشده موجود نیست"
@@ -124,8 +125,16 @@ class AccountsPanel(private val activity: Activity, private val scope: Coroutine
         transactions.items.forEach { item ->
             val details = transactionText(item)
             transactionRows.addView(TextView(activity).apply { text = details; setPadding(0, 12, 0, 4) })
-            if (item.accountId == null && item.parseStatus == "PARSED")
-                transactionRows.addView(button("بررسی و انتخاب حساب") { confirmationDialog(item, details) })
+            if (item.parseStatus == "PARSED") {
+                if (item.accountId == null) {
+                    transactionRows.addView(button("بررسی و انتخاب حساب") { confirmationDialog(item, details) })
+                } else {
+                    if (!item.accountConfirmed || item.confirmedTime == null)
+                        transactionRows.addView(button("تأیید حساب یا ثبت زمان") { confirmationDialog(item, details) })
+                    if (item.accountConfirmed)
+                        transactionRows.addView(button("اصلاح حساب / حذف انتساب") { correctionDialog(item, details) })
+                }
+            }
         }
     }
 
@@ -137,9 +146,12 @@ class AccountsPanel(private val activity: Activity, private val scope: Coroutine
         }
         return "${bank(item.bank)} | $direction | ${money(item.amount)}\n" +
             "مانده پیامک: ${money(item.balance)} | نشانه حساب: ${item.hint ?: "نامشخص"}\n" +
-            "دریافت: ${item.receivedAt}\n" +
-            "زمان بانک: ${item.jalali ?: item.bankTime ?: "نامشخص"}\n" +
-            if (item.accountId == null) "بدون حساب" else "حساب: ${item.accountId.toString().take(8)}"
+            "دریافت پیامک: ${date(item.receivedAt)}\n" +
+            "زمان بانک: ${if (item.timestampSource == "BANK") date(item.bankTime) else "نامشخص"}\n" +
+            "تاریخ گزارش‌شده در پیامک: ${item.jalali ?: "نامشخص"}\n" +
+            "زمان تأییدشده تراکنش: ${date(item.confirmedTime)}\n" +
+            if (item.accountId == null) "بدون حساب" else "حساب: ${item.accountId.toString().take(8)}" +
+                if (item.accountConfirmed) " (تأییدشده)" else " (تأیید نشده)"
     }
 
     private fun createDialog() {
@@ -179,7 +191,7 @@ class AccountsPanel(private val activity: Activity, private val scope: Coroutine
     }
 
     private fun confirmationDialog(item: ReviewTransaction, details: String) {
-        val choices = accounts.items.filter { it.bank == item.bank }
+        val choices = accounts.items.filter { it.bank == item.bank && (item.accountId == null || it.id == item.accountId) }
         if (choices.isEmpty()) {
             status.text = "حساب هم‌بانک در صفحه فعلی نیست؛ حساب‌ها را دریافت یا صفحه را عوض کنید"
             return
@@ -191,7 +203,7 @@ class AccountsPanel(private val activity: Activity, private val scope: Coroutine
                 listOf("حساب را انتخاب کنید") + choices.map(::accountName))
         }
         val time = EditText(activity).apply {
-            hint = "زمان واقعی (اختیاری): 2026-12-17T10:30:00+03:30"
+            hint = "۱۴۰۴/۰۱/۰۱ ۱۰:۳۰ (اختیاری)"
             inputType = InputType.TYPE_CLASS_TEXT
             layoutDirection = View.LAYOUT_DIRECTION_LTR
             isSaveEnabled = false
@@ -201,7 +213,7 @@ class AccountsPanel(private val activity: Activity, private val scope: Coroutine
         }
         box.addView(spinner); box.addView(time); box.addView(consent)
         box.addView(TextView(activity).apply {
-            text = "اگر زمان واقعی نامشخص است، خالی بگذارید. فقط زمان معتبر بانک یا زمان تأییدشده برای مانده استفاده می‌شود."
+            text = "تاریخ شمسی و ساعت واقعی به وقت ایران را وارد کنید؛ در صورت نامشخص بودن، خالی بگذارید. فقط زمان معتبر بانک یا زمان تأییدشده برای مانده استفاده می‌شود."
         })
         val dialog = AlertDialog.Builder(activity).setTitle("تأیید انتساب تراکنش")
             .setView(ScrollView(activity).apply { addView(box) })
@@ -212,15 +224,15 @@ class AccountsPanel(private val activity: Activity, private val scope: Coroutine
                     consent.error = "حساب را انتخاب و بررسی را تأیید کنید"
                     return@setOnClickListener
                 }
-                val input = time.text.toString()
-                try { AccountJson.confirmation(input) } catch (_: Exception) {
-                    time.error = "زمان میلادی با منطقه زمانی معتبر وارد کنید"
+                val input = try { PersianTransactionTime.toUtc(time.text.toString()) } catch (_: Exception) {
+                    time.error = "تاریخ شمسی و ساعت معتبر و غیرآینده وارد کنید؛ زمان مبهم پذیرفته نمی‌شود"
                     return@setOnClickListener
                 }
                 val selected = choices[spinner.selectedItemPosition - 1]
                 dialog.dismiss()
                 runAction {
-                    val action = session.request { AccountApiClient(it).confirm(selected.id, item.id, input) }
+                    val action = session.request { AccountApiClient(it).confirm(selected.id, item.id, input, item.assignmentRevision) }
+                    clearFinancialPages()
                     loadAccounts(null)
                     loadTransactions(null)
                     status.text = when (action) {
@@ -231,6 +243,55 @@ class AccountsPanel(private val activity: Activity, private val scope: Coroutine
                         "no_balance" -> "تراکنش تأیید شد؛ پیامک فاقد مانده است"
                         else -> "تراکنش تأیید شد"
                     }
+                }
+            }
+        }
+        dialog.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.show()
+    }
+
+    private fun clearFinancialPages() {
+        accounts = AccountPage(emptyList(), null)
+        transactions = AccountPage(emptyList(), null)
+        accountRows.removeAllViews()
+        transactionRows.removeAllViews()
+    }
+
+    private fun correctionDialog(item: ReviewTransaction, details: String) {
+        val source = item.accountId ?: return
+        val choices = accounts.items.filter { it.bank == item.bank && it.id != source }
+        val box = column()
+        box.addView(TextView(activity).apply { text = details })
+        val spinner = Spinner(activity).apply {
+            adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_dropdown_item,
+                listOf("نوع اصلاح را انتخاب کنید", "حذف انتساب (انتقال به فهرست بدون حساب)") +
+                    choices.map { "انتقال به " + accountName(it) })
+        }
+        val consent = CheckBox(activity).apply {
+            text = "اصلاح را تأیید می‌کنم؛ مانده حساب‌های درگیر مجدداً محاسبه شود."
+        }
+        box.addView(spinner)
+        box.addView(TextView(activity).apply {
+            text = "با انتقال، زمان تأییدشده قبلی حفظ می‌شود. با حذف انتساب، تأیید حساب و زمان برداشته می‌شود؛ اصل تراکنش و پیامک حذف نمی‌شوند. مقصد فقط از حساب‌های همین بانک در صفحه فعلی قابل انتخاب است."
+        })
+        box.addView(consent)
+        val dialog = AlertDialog.Builder(activity).setTitle("اصلاح انتساب تراکنش")
+            .setView(ScrollView(activity).apply { addView(box) })
+            .setNegativeButton("انصراف", null).setPositiveButton("ثبت اصلاح", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if (spinner.selectedItemPosition <= 0 || !consent.isChecked) {
+                    consent.error = "نوع اصلاح را انتخاب و تأیید کنید"
+                    return@setOnClickListener
+                }
+                val target = if (spinner.selectedItemPosition == 1) null else choices[spinner.selectedItemPosition - 2].id
+                dialog.dismiss()
+                runAction {
+                    session.request { AccountApiClient(it).correct(item.id, source, target, item.assignmentRevision) }
+                    clearFinancialPages()
+                    loadAccounts(null)
+                    loadTransactions(null)
+                    status.text = "اصلاح ثبت شد؛ مانده حساب‌ها دوباره محاسبه شد"
                 }
             }
         }

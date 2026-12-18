@@ -47,10 +47,21 @@ Create a user-defined account with `account_id` (client-generated UUID), upperca
 Returns `{ "accounts": [...], "next_cursor": ... }` for the authenticated user. Each account contains bank, label, latest confirmed balance in rials, UTC timestamp, source event ID and a `balance_status` of NO_BALANCE, CONFIRMED_SMS, CONFLICT or UNCONFIRMED. The balance is null for conflict/unconfirmed/no balance; the original snapshot is retained in SQL. Cursor is the last returned account UUID.
 
 ## GET /v1/transactions?limit=50&before=...&unassigned_only=true
-Returns paginated metadata for the authenticated user in descending storage order, with bank, direction, amount, balance, timestamps, account ID, parse status and at most a masked four-digit account hint. No raw SMS/sender is exposed. `before` is a prior returned event UUID; a foreign-user cursor is rejected. This ordering is for pagination, not balance chronology.
+Returns paginated metadata for the authenticated user in descending storage order, with bank, direction, amount, balance, timestamps, account ID, parse status, `assignment_revision`, `account_confirmed`, confirmed occurrence UTC and at most a masked four-digit account hint. No raw SMS/sender is exposed. `before` is a prior returned event UUID; a foreign-user cursor is rejected. This ordering is for pagination, not balance chronology.
 
 ## POST /v1/accounts/{account_id}/transactions/{event_id}/confirm
-Explicit confirmation by an authenticated user/device; body `{}` or `{"confirmed_occurred_at_utc": "2026-11-16T07:00:00Z"}`. The user must verify that the event belongs to the selected account. Only parsed transactions of the same bank and user can be assigned. A transaction already assigned to another account, or an attempt to silently change a confirmed timestamp, returns 409. An event with a BANK source and UTC occurrence time can use that time on explicit confirmation; other events require a user-confirmed timestamp before updating the balance. A null balance never changes a snapshot. Older confirmed timestamps never overwrite newer ones; different balances at the exact same time result in CONFLICT until a newer confirmation. No account is inferred from a masked hint. All assignment/snapshot changes commit together. User confirmation is not bank verification.
+Explicit confirmation by an authenticated user/device; body `{"expected_revision": 0, "confirmed_occurred_at_utc": "2026-11-16T07:00:00Z"}`. The timestamp is optional. Send the revision from the current transaction list; outdated revisions get 409. Legacy requests lacking a revision work for initially unassigned events, but cannot reassign an explicitly unlinked event. The user must verify that the event belongs to the selected account. Only parsed transactions of the same bank and user can be assigned. A transaction already assigned to another account, or an attempt to silently change a confirmed timestamp, returns 409. An event with a BANK source and UTC occurrence time can use that time on explicit confirmation; other events require a user-confirmed timestamp before updating the balance. A null balance never changes a snapshot. Older confirmed timestamps never overwrite newer ones; different balances at the exact same time result in CONFLICT until a newer confirmation. No account is inferred from a masked hint. All assignment/snapshot changes commit together. User confirmation is not bank verification.
+
+## POST /v1/transactions/{event_id}/correct-account
+Explicitly move a previously confirmed parsed transaction to another same-bank account owned by the authenticated user, or unlink it by setting the destination to null:
+```json
+{
+  "expected_account_id": "d0c983a6-3ca2-4f7e-997e-1a31c8149932",
+  "destination_account_id": null,
+  "expected_revision": 1
+}
+```
+The destination field is required (null means unlink), as are the expected source and revision. Success returns the event ID, nullable account ID, status "corrected", the new assignment revision and a map of affected account IDs to balance status. The server validates ownership, same-bank eligibility and current revision and atomically rebuilds the affected balances and writes a scoped audit row. Original SMS and ingestion payload are unchanged. Moves preserve the confirmed occurrence time; unlink clears it. Stale or ineligible corrections are 409, unknown/foreign account or event is 404, revoked device is 403. No silent retries after an uncertain result: reload the transaction. Requires migration 004.
 
 ## Planned: GET /v1/sync/status
 Last accepted sync and pending server reconciliation count.

@@ -5,6 +5,7 @@ from pydantic import ValidationError
 from server.app.main import app, canonical_hash
 from server.app.models import TransactionIn
 from server.app.device_auth import digest
+from server.app.accounts import AccountCorrection, AccountConfirmation
 
 class ContractTests(unittest.TestCase):
     def setUp(self):
@@ -43,6 +44,27 @@ class ContractTests(unittest.TestCase):
     def test_timezone_required(self):
         with self.assertRaises(ValidationError):
             TransactionIn(event_id=uuid4(), timestamp_source="RECEIVED", received_at_utc="2026-01-01T00:00:00", sender="TEST", raw_sms="synthetic")
+
+    def test_account_correction_requires_revision_source_and_explicit_destination(self):
+        source = uuid4()
+        for invalid in (
+            {"expected_account_id": source, "destination_account_id": None},
+            {"expected_account_id": source, "expected_revision": 0},
+            {"expected_account_id": source, "destination_account_id": None, "expected_revision": -1},
+            {"expected_account_id": source, "destination_account_id": None, "expected_revision": 2**63},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValidationError):
+                AccountCorrection(**invalid)
+        self.assertIsNone(AccountCorrection(expected_account_id=source, expected_revision=1,
+            destination_account_id=None).destination_account_id)
+        self.assertEqual(AccountConfirmation(expected_revision=0).expected_revision, 0)
+        with self.assertRaises(ValidationError):
+            AccountConfirmation(expected_revision=-1)
+
+    def test_account_correction_requires_auth(self):
+        response = self.client.post(f"/v1/transactions/{uuid4()}/correct-account",
+            headers={"Authorization": "Basic invalid", "X-Device-Id": str(uuid4())}, json={"expected_account_id": str(uuid4()), "destination_account_id": None, "expected_revision": 1})
+        self.assertEqual(response.status_code, 401)
 
 if __name__ == "__main__":
     unittest.main()

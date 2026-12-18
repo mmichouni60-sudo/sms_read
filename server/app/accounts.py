@@ -31,6 +31,7 @@ class AccountCreate(BaseModel):
 class AccountConfirmation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     confirmed_occurred_at_utc: datetime | None = None
+    expected_revision: int | None = Field(default=None, ge=0, le=2**63-1, strict=True)
 
     @field_validator("confirmed_occurred_at_utc")
     @classmethod
@@ -38,6 +39,13 @@ class AccountConfirmation(BaseModel):
         if value is not None and (value.tzinfo is None or value.utcoffset() is None):
             raise ValueError("Timezone-aware timestamp required")
         return value
+
+
+class AccountCorrection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_account_id: UUID
+    expected_revision: int = Field(ge=0, le=2**63-1, strict=True)
+    destination_account_id: UUID | None
 
 
 def normalized_time(value):
@@ -171,7 +179,7 @@ def list_transactions(limit: int = Query(50, ge=1, le=200), before: UUID | None 
         sql = """
             SELECT TOP (?) EventId,BankCode,Direction,AmountIrr,BalanceIrr,OccurredAtUtc,
                 OccurredAtJalali,TimestampSource,ReceivedAtUtc,ParseStatus,AccountId,
-                AccountHintCipher,AccountConfirmedOccurredAtUtc
+                AccountHintCipher,AccountConfirmedOccurredAtUtc,AssignmentRevision,AccountConfirmedAtUtc
             FROM finance.SmsTransaction WHERE UserId=?
         """
         params = [limit + 1, user_id]
@@ -196,6 +204,7 @@ def list_transactions(limit: int = Query(50, ge=1, le=200), before: UUID | None 
             "account_id": str(row[10]).lower() if row[10] is not None else None,
             "account_hint": masked_hint(decrypt(cipher, row[11])),
             "confirmed_occurred_at_utc": utc_output(row[12]),
+            "assignment_revision": row[13], "account_confirmed": row[14] is not None,
         } for row in rows[:limit]]
         return {"transactions": items, "next_cursor": items[-1]["event_id"] if len(rows) > limit else None}
 
@@ -253,7 +262,7 @@ def confirm_transaction(account_id: UUID, event_id: UUID, payload: AccountConfir
             raise HTTPException(404, "Account not found")
         cursor.execute("""
             SELECT TransactionId,AccountId,BankCode,ParseStatus,BalanceIrr,OccurredAtUtc,
-                TimestampSource,AccountConfirmedOccurredAtUtc
+                TimestampSource,AccountConfirmedOccurredAtUtc,AssignmentRevision,AccountConfirmedAtUtc
             FROM finance.SmsTransaction WITH (UPDLOCK,HOLDLOCK) WHERE UserId=? AND EventId=?
         """, user_id, event)
         row = cursor.fetchone()
@@ -263,6 +272,10 @@ def confirm_transaction(account_id: UUID, event_id: UUID, payload: AccountConfir
             raise HTTPException(409, "Transaction is already assigned to another account")
         if row[2] != destination[0] or row[3] != "PARSED":
             raise HTTPException(409, "Transaction is not eligible for this account")
+        if payload.expected_revision is not None and payload.expected_revision != row[8]:
+            raise HTTPException(409, "Assignment changed; refresh transaction")
+        if payload.expected_revision is None and row[1] is None and row[8] != 0:
+            raise HTTPException(409, "Assignment revision required; refresh transaction")
         existing_time = row[7]
         if existing_time is not None:
             if requested is not None and requested != existing_time:
@@ -272,12 +285,104 @@ def confirm_transaction(account_id: UUID, event_id: UUID, payload: AccountConfir
             occurred = requested
             if occurred is None and row[6] == "BANK":
                 occurred = normalized_time(row[5])
+        changed = row[1] is None or row[9] is None or existing_time != occurred
+        revision = row[8] + int(changed)
         cursor.execute("""
             UPDATE finance.SmsTransaction SET AccountId=?,
                 AccountConfirmedAtUtc=COALESCE(AccountConfirmedAtUtc,SYSUTCDATETIME()),
-                AccountConfirmedOccurredAtUtc=?
+                AccountConfirmedOccurredAtUtc=?, AssignmentRevision=?
             WHERE TransactionId=? AND UserId=?
-        """, account, occurred, row[0], user_id)
+        """, account, occurred, revision, row[0], user_id)
         action = update_balance(cursor, account, row[0], row[4], occurred)
         return {"account_id": account, "event_id": event, "status": "confirmed",
-                "balance_action": action, "confirmed_occurred_at_utc": utc_output(occurred)}
+                "balance_action": action, "confirmed_occurred_at_utc": utc_output(occurred),
+                "assignment_revision": revision}
+
+
+def rebuild_confirmed_balance(cursor, account_id, user_id):
+    """Assumes the account is locked and its snapshot has been removed.
+    Recompute from the surviving explicitly confirmed events, not receipt time.
+    """
+    eligible = """
+        FROM finance.SmsTransaction WITH (UPDLOCK,HOLDLOCK)
+        WHERE AccountId=? AND UserId=? AND ParseStatus='PARSED'
+            AND AccountConfirmedAtUtc IS NOT NULL AND AccountConfirmedOccurredAtUtc IS NOT NULL
+            AND BalanceIrr IS NOT NULL
+    """
+    cursor.execute(
+        "SELECT TOP (1) TransactionId,BalanceIrr,AccountConfirmedOccurredAtUtc " +
+        eligible + " ORDER BY AccountConfirmedOccurredAtUtc DESC,TransactionId DESC",
+        account_id, user_id
+    )
+    latest = cursor.fetchone()
+    if latest is None:
+        return "NO_BALANCE"
+    cursor.execute(
+        "SELECT TOP (1) 1 " + eligible +
+        " AND AccountConfirmedOccurredAtUtc=? AND BalanceIrr<>?",
+        account_id, user_id, latest[2], latest[1]
+    )
+    conflict = cursor.fetchone() is not None
+    cursor.execute("""
+        INSERT INTO finance.AccountBalance(AccountId,SourceTransactionId,BalanceIrr,AsOfUtc,HasConflict)
+        VALUES (?,?,?,?,?)
+    """, account_id, latest[0], latest[1], latest[2], conflict)
+    return "CONFLICT" if conflict else "CONFIRMED_SMS"
+
+
+@router.post("/transactions/{event_id}/correct-account")
+def correct_transaction_account(event_id: UUID, payload: AccountCorrection,
+                                identity: Identity = Depends(authenticate)):
+    user_id = str(identity.user_id)
+    source = str(payload.expected_account_id)
+    target = str(payload.destination_account_id) if payload.destination_account_id is not None else None
+    event = str(event_id)
+    if source == target:
+        raise HTTPException(422, "Destination must differ from current account")
+    affected = sorted([source] + ([target] if target is not None else []))
+    with account_transaction(identity) as cursor:
+        # All account mutations lock accounts before events; lock both in a stable order.
+        banks = {}
+        for account in affected:
+            cursor.execute("""
+                SELECT BankCode FROM finance.Account WITH (UPDLOCK,HOLDLOCK)
+                WHERE AccountId=? AND UserId=?
+            """, account, user_id)
+            found = cursor.fetchone()
+            if found is None:
+                raise HTTPException(404, "Account not found")
+            banks[account] = found[0]
+        cursor.execute("""
+            SELECT TransactionId,AccountId,BankCode,ParseStatus,AccountConfirmedAtUtc,
+                AccountConfirmedOccurredAtUtc,AssignmentRevision
+            FROM finance.SmsTransaction WITH (UPDLOCK,HOLDLOCK)
+            WHERE UserId=? AND EventId=?
+        """, user_id, event)
+        row = cursor.fetchone()
+        if row is None:
+            raise HTTPException(404, "Transaction not found")
+        if row[1] is None or str(row[1]).lower() != source or row[6] != payload.expected_revision:
+            raise HTTPException(409, "Assignment changed; refresh transaction")
+        if row[3] != "PARSED" or row[4] is None or row[2] != banks[source] or (
+                target is not None and row[2] != banks[target]):
+            raise HTTPException(409, "Transaction is not eligible for correction")
+        # Remove snapshots first: composite FK prevents moving their source otherwise.
+        # All deletes, assignment, rebuilds and audit insert share the same transaction.
+        for account in affected:
+            cursor.execute("DELETE FROM finance.AccountBalance WHERE AccountId=?", account)
+        revision = row[6] + 1
+        cursor.execute("""
+            UPDATE finance.SmsTransaction SET AccountId=?,
+                AccountConfirmedAtUtc=CASE WHEN ?=1 THEN SYSUTCDATETIME() ELSE NULL END,
+                AccountConfirmedOccurredAtUtc=?, AssignmentRevision=?
+            WHERE TransactionId=? AND UserId=?
+        """, target, int(target is not None), row[5] if target is not None else None, revision, row[0], user_id)
+        cursor.execute("""
+            INSERT INTO finance.AccountCorrectionAudit
+                (TransactionId,AssignmentRevision,UserId,DeviceId,PreviousAccountId,DestinationAccountId,
+                 PreviousConfirmedOccurredAtUtc)
+            VALUES (?,?,?,?,?,?,?)
+        """, row[0], revision, user_id, str(identity.device_id), source, target, row[5])
+        statuses = {account: rebuild_confirmed_balance(cursor, account, user_id) for account in affected}
+        return {"event_id": event, "account_id": target, "status": "corrected",
+                "assignment_revision": revision, "account_balance_statuses": statuses}

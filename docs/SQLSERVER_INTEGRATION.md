@@ -2,7 +2,7 @@
 
 The CI job uses SQL Server 2022 Developer, Microsoft ODBC Driver 18, a fresh database and the actual FastAPI routes. It is intentionally separate from unit tests. It checks bank catalog, one-time enrollment, refresh rotation and expiry, encryption and decryption of synthetic SMS, duplicate and conflict handling, user isolation, device revocation, per-item rejection, signed BIGINT limits, review records, concurrent retries and full rollback under a forced SQL error.
 
-No production data or secrets are required. The test runner accepts only a local test-container password and connects to loopback port 14339. It creates a unique database with both repository migrations and drops only that generated database at the end. Use a disposable container, not a production instance. TLS certificate trust is relaxed only for this local self-signed test server; deployment configuration must validate the server certificate.
+No production data or secrets are required. The test runner accepts only a local test-container password and connects to loopback port 14339. It creates a unique database with all four repository migrations and drops only that generated database at the end. Use a disposable container, not a production instance. TLS certificate trust is relaxed only for this local self-signed test server; deployment configuration must validate the server certificate.
 
 ## Optional local execution (Bash, Docker, Python and ODBC Driver 18)
 
@@ -22,4 +22,4 @@ The test waits for SQL Server to become ready. Ordinary unit-test discovery skip
 
 ## Remaining release gates
 
-The suite does not establish production installation compatibility, physical Android device behavior or accurate real-bank parsing. Account identifiers inferred from masked SMS hints are not reliable unique identifiers, so account association and latest-balance reconciliation remain unimplemented. Verify these separately before deployment.
+The suite does not establish production installation compatibility, physical Android device behavior or accurate real-bank parsing. Masked SMS hints are not unique account identifiers. The suite validates explicit account association, latest-balance reconciliation, revision-checked correction/unlink, conflict reconstruction, user isolation, concurrent correction and rollback. Real-bank samples and user workflows still need verification before deployment.

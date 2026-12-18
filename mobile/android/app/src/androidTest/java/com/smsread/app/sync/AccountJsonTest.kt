@@ -36,12 +36,15 @@ class AccountJsonTest {
           "transactions":[{"event_id":"$id","bank_code":"MELLI","direction":"DEPOSIT",
           "amount_irr":1,"balance_irr":null,"account_hint":"****1234","received_at_utc":"2025-01-01T00:00:00Z",
           "occurred_at_utc":null,"occurred_at_jalali":null,"timestamp_source":"RECEIVED",
-          "parse_status":"PARSED","account_id":null}],"next_cursor":null}"""))
+          "parse_status":"PARSED","account_id":null,"confirmed_occurred_at_utc":null,
+          "assignment_revision":3,"account_confirmed":false}],"next_cursor":null}"""))
         val item = page.items.single()
         assertEquals("****1234", item.hint)
         assertNull(item.accountId)
         assertNull(item.bankTime)
         assertNull(item.balance)
+        assertEquals(3L, item.assignmentRevision)
+        assertFalse(item.accountConfirmed)
     }
 
     @Test fun blankConfirmationDoesNotSubstituteReceiptTime() {
@@ -77,5 +80,28 @@ class AccountJsonTest {
     @Test(expected = IllegalArgumentException::class)
     fun accountCreateRejectsEmptyLabel() {
         AccountJson.create(UUID.fromString(id), "MELLI", " ")
+    }
+
+    @Test fun correctionPayloadIncludesExpectedSourceAndRevision() {
+        val source = UUID.fromString(id)
+        val target = UUID.randomUUID()
+        val payload = AccountJson.correction(source, target, 4)
+        assertEquals(id, payload.getString("expected_account_id"))
+        assertEquals(target.toString(), payload.getString("destination_account_id"))
+        assertEquals(4L, payload.getLong("expected_revision"))
+        val unlink = AccountJson.correction(source, null, 4)
+        assertTrue(unlink.has("destination_account_id"))
+        assertTrue(unlink.isNull("destination_account_id"))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun correctionRejectsSameAccount() {
+        AccountJson.correction(UUID.fromString(id), UUID.fromString(id), 1)
+    }
+
+    @Test fun confirmationCarriesRevisionEvenWithoutTime() {
+        val payload = AccountJson.confirmation("", 8)
+        assertEquals(8L, payload.getLong("expected_revision"))
+        assertFalse(payload.has("confirmed_occurred_at_utc"))
     }
 }
