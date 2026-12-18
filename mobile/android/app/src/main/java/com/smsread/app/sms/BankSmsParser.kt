@@ -4,7 +4,7 @@ import java.math.BigInteger
 import java.util.Locale
 
 enum class Direction { DEPOSIT, WITHDRAWAL }
-enum class Bank { MELLI, MELLAT, SADERAT, PARSIAN, SAMAN, PASARGAD, TEJARAT, KESHAVARZI }
+enum class Bank { MELLI, MELLAT, SADERAT, PARSIAN, SAMAN, PASARGAD, TEJARAT, KESHAVARZI, REFAH }
 data class ParsedSms(
     val bank: Bank,
     val direction: Direction,
@@ -29,7 +29,8 @@ object BankSmsParser {
         Bank.SAMAN to listOf("بانک سامان", "bank saman"),
         Bank.PASARGAD to listOf("بانک پاسارگاد", "bank pasargad"),
         Bank.TEJARAT to listOf("بانک تجارت", "bank tejarat"),
-        Bank.KESHAVARZI to listOf("بانک کشاورزی", "bank keshavarzi")
+        Bank.KESHAVARZI to listOf("بانک کشاورزی", "bank keshavarzi"),
+        Bank.REFAH to listOf("بانک رفاه", "bank refah")
     )
     private fun token(pattern: String) = Regex("""(?<![\p{L}\p{N}_])(?:$pattern)(?![\p{L}\p{N}_])""")
     private val bankNames = banks.mapValues { (_, names) ->
@@ -52,7 +53,7 @@ object BankSmsParser {
     private val clockPrefix = Regex("""^[ \t\n]+(?:ساعت[ \t]*[:=]?[ \t]*|[0-9]+:)""")
     private val clock = Regex("""^[ \t\n]+(?:ساعت[ \t]*[:=]?[ \t]*)?([0-9]{1,2}):([0-9]{2})(?::([0-9]{2}))?(?![\p{L}\p{N}:])""")
 
-    fun parse(sender: String, raw: String): ParsedSms? {
+    fun parse(sender: String, raw: String, templateUnits: Map<Bank, TemplateMoneyUnit> = emptyMap()): ParsedSms? {
         if (raw.isBlank() || raw.length > 4096 || sender.length > 128) return null
         val text = normalize(raw)
         val senderText = normalize(sender).trim()
@@ -60,9 +61,15 @@ object BankSmsParser {
         val matches = banks.keys.filter { bank ->
             bankNames.getValue(bank).containsMatchIn(text) ||
                 bankNames.getValue(bank).matches(senderText) ||
-                bank.name.lowercase(Locale.ROOT) == senderText
+                bank.name.lowercase(Locale.ROOT) == senderText ||
+                (bank == Bank.PASARGAD && senderText == "b.pasargad")
         }
         if (matches.size != 1) return null
+        val bank = matches.single()
+        // Unit-free rules match only complete, narrowly observed layouts.
+        templateUnits[bank]?.let { unit ->
+            BankTemplateParser.parse(bank, senderText, text, raw, unit)?.let { return it }
+        }
 
         val balances = balanceLabel.findAll(text).toList()
         if (balances.size > 1) return null

@@ -14,6 +14,10 @@ import com.smsread.app.data.LocalSmsSummary
 import com.smsread.app.data.SmsDatabase
 import com.smsread.app.data.SmsEventDao
 import com.smsread.app.sms.BankSmsParser
+import com.smsread.app.sms.Bank
+import com.smsread.app.sms.BankTemplateParser
+import com.smsread.app.sms.TemplateMoneyUnit
+import com.smsread.app.sms.TemplateUnitSettings
 import com.smsread.app.sync.PersianTransactionTime
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
@@ -31,6 +35,8 @@ internal class LocalSmsPanel(
 ) {
     private data class Cursor(val millis: Long, val id: String)
     private val pageSize = 25
+    private val units = TemplateUnitSettings(activity)
+    private val unitStatus = label("")
     private var cursor: Cursor? = null
     private var next: Cursor? = null
     private var statsJob: Job? = null
@@ -50,6 +56,9 @@ internal class LocalSmsPanel(
         view.addView(label("بدون نیاز به ثبت دستگاه یا اینترنت. مبالغ و مانده‌ها گزارش پیامک‌اند، نه اطلاعات تأییدشده بانک."))
         view.addView(permission)
         view.addView(stats)
+        view.addView(unitStatus)
+        view.addView(button("تنظیم واحد پیامک‌های بدون واحد") { showTemplateUnits() })
+        updateUnitStatus()
         view.addView(button("آزمایش متن پیامک (بدون ذخیره)") { showPreview() })
         view.addView(refresh)
         view.addView(status)
@@ -133,6 +142,46 @@ internal class LocalSmsPanel(
         }
     }
 
+    private fun updateUnitStatus() {
+        unitStatus.text = "واحد تأییدشده برای ${units.read().size} از ۴ بانک دارای قالب بدون واحد. پیش از دریافت پیامک واقعی، واحد را بررسی کنید."
+    }
+
+    private fun showTemplateUnits() {
+        val box = column().apply { setPadding(dp(16), dp(8), dp(16), dp(8)) }
+        box.addView(label("فقط برای قالب‌های واقعی فاقد واحد. واحد را از بانک بررسی کنید؛ انتخاب نامشخص مانع ثبت آن قالب می‌شود. هیچ رکورد قبلی تغییر نمی‌کند."))
+        val names = mapOf(Bank.MELLAT to "ملت", Bank.PASARGAD to "پاسارگاد",
+            Bank.SADERAT to "صادرات", Bank.REFAH to "رفاه")
+        val existing = units.read()
+        val choices = BankTemplateParser.supportedBanks.associateWith { bank ->
+            box.addView(label("بانک " + names.getValue(bank)))
+            Spinner(activity).apply {
+                adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_dropdown_item,
+                    listOf("نامشخص (عدم ثبت)", "ریال", "تومان"))
+                setSelection(when (existing[bank]) {
+                    TemplateMoneyUnit.RIAL -> 1
+                    TemplateMoneyUnit.TOMAN -> 2
+                    null -> 0
+                })
+                box.addView(this)
+            }
+        }
+        val dialog = AlertDialog.Builder(activity).setTitle("واحد مبلغ و مانده")
+            .setView(ScrollView(activity).apply { addView(box) })
+            .setNegativeButton("انصراف", null)
+            .setPositiveButton("ذخیره تنظیمات") { _, _ ->
+                units.save(choices.mapNotNull { (bank, spinner) ->
+                    when (spinner.selectedItemPosition) {
+                        1 -> bank to TemplateMoneyUnit.RIAL
+                        2 -> bank to TemplateMoneyUnit.TOMAN
+                        else -> null
+                    }
+                }.toMap())
+                updateUnitStatus()
+            }.create()
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.show()
+    }
+
     private fun showPreview() {
         val box = column().apply { setPadding(dp(16), dp(8), dp(16), dp(8)) }
         box.addView(label("برای آزمایش فقط متن مصنوعی یا بدون اطلاعات شخصی وارد کنید. این بررسی مستقل از دریافت SMS است و چیزی ذخیره یا ارسال نمی‌کند."))
@@ -160,7 +209,7 @@ internal class LocalSmsPanel(
             result.text = ""
         })
         box.addView(button("تحلیل متن") {
-            result.text = OfflineSmsPresentation.preview(sender.text.toString(), body.text.toString())
+            result.text = OfflineSmsPresentation.preview(sender.text.toString(), body.text.toString(), templateUnits = units.read())
         })
         box.addView(result)
         val dialog = AlertDialog.Builder(activity).setTitle("آزمایش پردازش پیامک")
@@ -196,7 +245,7 @@ internal object OfflineSmsPresentation {
     const val SAMPLE = "بانک ملت\nواریز: 500000 ریال\nمانده: 8500000 ریال\nحساب: 1234\n1404/09/27 10:30"
     private val banks = mapOf("MELLI" to "ملی", "MELLAT" to "ملت", "SADERAT" to "صادرات",
         "PARSIAN" to "پارسیان", "SAMAN" to "سامان", "PASARGAD" to "پاسارگاد",
-        "TEJARAT" to "تجارت", "KESHAVARZI" to "کشاورزی")
+        "TEJARAT" to "تجارت", "KESHAVARZI" to "کشاورزی", "REFAH" to "رفاه")
 
     private fun number(value: Long) = NumberFormat.getIntegerInstance(Locale.forLanguageTag("fa-IR")).format(value)
     private fun money(value: Long?) = value?.let { number(it) + " ریال" } ?: "نامشخص"
@@ -206,10 +255,16 @@ internal object OfflineSmsPresentation {
         else -> "نامشخص"
     }
     private fun hint(value: String?) = value?.takeIf { it.matches(Regex("""\*{4}[0-9]{4}""")) } ?: "نامشخص"
+    private fun displayDate(value: String?): String = when {
+        value == null -> "نامشخص"
+        value.matches(Regex("""[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}""")) -> "$value (سال ذکر نشده)"
+        value.matches(Regex("""[0-9]{2}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}""")) -> "$value (سال دو رقمی)"
+        else -> value
+    }
     private fun details(bank: String?, type: String?, amount: Long?, balance: Long?, account: String?, date: String?) =
         "بانک: ${bank?.let { banks[it] } ?: "نامشخص"} | ${direction(type)}\n" +
             "مبلغ: ${money(amount)}\nمانده اعلامی پیامک: ${money(balance)}\n" +
-            "نشانه حساب: ${hint(account)}\nتاریخ گزارش‌شده: ${date ?: "نامشخص"}"
+            "نشانه حساب: ${hint(account)}\nتاریخ گزارش‌شده: ${displayDate(date)}"
 
     fun stats(value: LocalSmsStats): String =
         "ذخیره‌شده: ${number(value.total)} | پردازش‌شده: ${number(value.parsed)}\n" +
@@ -228,9 +283,18 @@ internal object OfflineSmsPresentation {
             "پردازش: ${if (item.parseStatus == "PARSED") "شناسایی‌شده" else "شناسایی‌نشده"} | $sync | تلاش ارسال: ${number(item.attemptCount.toLong())}"
     }
 
-    fun preview(sender: String, body: String, now: Instant = Instant.now()): String {
-        val parsed = BankSmsParser.parse(sender, body) ?: return "شناسایی نشد: قالب پیامک مبهم است یا پشتیبانی نمی‌شود."
-        val date = PersianTransactionTime.validatedReportedDate(parsed.dateText, now)
+    fun preview(sender: String, body: String, now: Instant = Instant.now(),
+                templateUnits: Map<Bank, TemplateMoneyUnit> = emptyMap()): String {
+        val parsed = BankSmsParser.parse(sender, body, templateUnits)
+        if (parsed == null) {
+            val probe = BankSmsParser.parse(sender, body,
+                BankTemplateParser.supportedBanks.associateWith { TemplateMoneyUnit.RIAL })
+            if (probe?.parserVersion == BankTemplateParser.VERSION && probe.bank !in templateUnits)
+                return "قالب شناسایی شد؛ ابتدا واحد مبلغ و مانده این بانک را در تنظیمات تأیید کنید. ذخیره نشده است."
+            return "شناسایی نشد: قالب پیامک مبهم است یا پشتیبانی نمی‌شود."
+        }
+        val date = if (parsed.parserVersion == BankTemplateParser.VERSION) parsed.dateText
+            else PersianTransactionTime.validatedReportedDate(parsed.dateText, now)
         return "شناسایی شد (فقط پیش‌نمایش، ذخیره نشده)\n" +
             details(parsed.bank.name, parsed.direction.name, parsed.amountIrr, parsed.balanceIrr, parsed.accountHint, date)
     }

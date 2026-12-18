@@ -16,7 +16,7 @@ class AccountsPanel(private val activity: Activity, private val scope: Coroutine
     private val session = AuthenticatedSession(activity.applicationContext)
     private val banks = linkedMapOf("MELLI" to "ملی", "MELLAT" to "ملت", "SADERAT" to "صادرات",
         "PARSIAN" to "پارسیان", "SAMAN" to "سامان", "PASARGAD" to "پاسارگاد",
-        "TEJARAT" to "تجارت", "KESHAVARZI" to "کشاورزی")
+        "TEJARAT" to "تجارت", "KESHAVARZI" to "کشاورزی", "REFAH" to "رفاه")
     val view = column().apply { visibility = View.GONE }
     private val status = TextView(activity)
     private val accountRows = column()

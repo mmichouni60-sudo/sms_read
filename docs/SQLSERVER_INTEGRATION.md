@@ -2,7 +2,7 @@
 
 The CI job uses SQL Server 2022 Developer, Microsoft ODBC Driver 18, a fresh database and the actual FastAPI routes. It is intentionally separate from unit tests. It checks bank catalog, one-time enrollment, refresh rotation and expiry, encryption and decryption of synthetic SMS, duplicate and conflict handling, user isolation, device revocation, per-item rejection, signed BIGINT limits, review records, concurrent retries and full rollback under a forced SQL error.
 
-No production data or secrets are required. The test runner accepts only a local test-container password and connects to loopback port 14339. It creates a unique database with all four repository migrations and drops only that generated database at the end. Use a disposable container, not a production instance. TLS certificate trust is relaxed only for this local self-signed test server; deployment configuration must validate the server certificate.
+No production data or secrets are required. The test runner accepts only a local test-container password and connects to loopback port 14339. It creates a unique database with all five repository migrations and drops only that generated database at the end. Use a disposable container, not a production instance. TLS certificate trust is relaxed only for this local self-signed test server; deployment configuration must validate the server certificate.
 
 ## Optional local execution (Bash, Docker, Python and ODBC Driver 18)
 

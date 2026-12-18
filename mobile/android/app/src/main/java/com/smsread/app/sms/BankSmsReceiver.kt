@@ -31,8 +31,9 @@ class BankSmsReceiver : BroadcastReceiver() {
         // Android normally supplies the segments of one message in this intent.
         // Reject mixed senders instead of concatenating unrelated content.
         val raw = messages.joinToString("") { it?.messageBody.orEmpty() }
-        val parsed = BankSmsParser.parse(sender, raw) ?: return
-        val reportedDate = PersianTransactionTime.validatedReportedDate(parsed.dateText, Instant.ofEpochMilli(receivedAt))
+        val parsed = BankSmsParser.parse(sender, raw, TemplateUnitSettings(context).read()) ?: return
+        val reportedDate = if (parsed.parserVersion == BankTemplateParser.VERSION) parsed.dateText
+            else PersianTransactionTime.validatedReportedDate(parsed.dateText, Instant.ofEpochMilli(receivedAt))
         val pending = goAsync()
         val appContext = context.applicationContext
         Thread {

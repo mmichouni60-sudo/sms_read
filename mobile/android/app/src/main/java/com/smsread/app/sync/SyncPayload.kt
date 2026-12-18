@@ -12,7 +12,7 @@ internal object SyncPayload {
     fun transaction(event: SmsEvent): JSONObject {
         val reportedDate = when (event.parserVersion) {
             "1" -> null // Exact legacy payload, including null date even if locally extracted.
-            "prototype-2" -> event.dateText
+            "prototype-2", "bank-template-1" -> event.dateText
             else -> error("Unsupported parser version")
         }
         return JSONObject().apply {

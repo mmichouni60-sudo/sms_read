@@ -55,7 +55,7 @@ class SqlServerIntegrationTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         with closing(pyodbc.connect(cls.dsn, autocommit=True)) as connection:
             cursor = connection.cursor()
-            for name in ("001_initial.sql", "002_device_credentials.sql", "003_account_confirmation.sql", "004_account_correction.sql"):
+            for name in ("001_initial.sql", "002_device_credentials.sql", "003_account_confirmation.sql", "004_account_correction.sql", "005_refah_bank.sql"):
                 cursor.execute((root / "database/sqlserver" / name).read_text(encoding="utf-8"))
                 # Drain all results so errors in later statements cannot be missed.
                 while cursor.nextset():
@@ -158,8 +158,25 @@ class SqlServerIntegrationTests(unittest.TestCase):
 
     def test_schema_has_required_banks(self):
         self.assertEqual({row[0] for row in self.query("SELECT BankCode FROM finance.Bank")}, {
-            "MELLI", "MELLAT", "SADERAT", "PARSIAN", "SAMAN", "PASARGAD", "TEJARAT", "KESHAVARZI"
+            "MELLI", "MELLAT", "SADERAT", "PARSIAN", "SAMAN", "PASARGAD", "TEJARAT", "KESHAVARZI", "REFAH"
         })
+
+    def test_refah_migration_is_repeatable_and_partial_date_requires_confirmation(self):
+        root = Path(__file__).resolve().parents[2]
+        self.execute((root / "database/sqlserver/005_refah_bank.sql").read_text(encoding="utf-8"))
+        self.assertEqual(self.query("SELECT COUNT(*) FROM finance.Bank WHERE BankCode='REFAH'")[0][0], 1)
+        user, device, creds, _ = self.register()
+        account = self.create_account(device, creds, bank="REFAH")
+        event = self.event(bank_code="REFAH", direction="WITHDRAWAL",
+            parser_version="bank-template-1", timestamp_source="RECEIVED",
+            occurred_at_utc=None, occurred_at_jalali="08/15 07:13")
+        self.assertEqual(self.send(device, creds, event).json()["results"][0]["status"], "accepted")
+        self.assertEqual(self.send(device, creds, event).json()["results"][0]["status"], "duplicate")
+        row = self.query("SELECT BankCode,OccurredAtUtc,OccurredAtJalali FROM finance.SmsTransaction WHERE UserId=? AND EventId=?",
+            user, event["event_id"])[0]
+        self.assertEqual(tuple(row), ("REFAH", None, "08/15 07:13"))
+        self.assertEqual(self.confirm(device, creds, account, event).json()["balance_action"], "no_confirmed_time")
+        self.assertEqual(self.account_summary(device, creds, account)["balance_status"], "NO_BALANCE")
 
     def test_enrollment_and_refresh_are_single_use(self):
         user, device, credentials, token = self.register()

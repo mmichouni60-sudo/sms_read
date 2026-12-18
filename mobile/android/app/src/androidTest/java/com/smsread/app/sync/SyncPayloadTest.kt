@@ -44,6 +44,17 @@ class SyncPayloadTest {
         assertTrue(SyncPayload.transaction(updated.copy(dateText = null)).isNull("occurred_at_jalali"))
     }
 
+    @Test fun bankTemplatePartialDateRemainsUnconfirmedAndReplayStable() {
+        val updated = event.copy(bankCode = "REFAH", parserVersion = "bank-template-1", dateText = "08/15 07:13")
+        val payload = SyncPayload.transaction(updated)
+        assertEquals("REFAH", payload.getString("bank_code"))
+        assertEquals("bank-template-1", payload.getString("parser_version"))
+        assertEquals("08/15 07:13", payload.getString("occurred_at_jalali"))
+        assertTrue(payload.isNull("occurred_at_utc"))
+        assertEquals("RECEIVED", payload.getString("timestamp_source"))
+        assertEquals(payload.toString(), SyncPayload.transaction(updated.copy(attemptCount = 99)).toString())
+    }
+
     @Test fun reportedDateValidationPreservesDateOnlyAndRejectsFutureAndNonLeap() {
         val at = Instant.parse("2025-03-21T07:00:00Z")
         assertEquals("1404/1/1", PersianTransactionTime.validatedReportedDate("1404/1/1", at))

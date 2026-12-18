@@ -1,7 +1,7 @@
 # FastAPI server — development prototype
 
 ## Setup
-1. Create a dedicated SQL Server development database, review and run `database/sqlserver/001_initial.sql` followed by `database/sqlserver/002_device_credentials.sql` then `database/sqlserver/003_account_confirmation.sql` and `database/sqlserver/004_account_correction.sql`.
+1. Create a dedicated SQL Server development database, review and run `database/sqlserver/001_initial.sql` followed by `database/sqlserver/002_device_credentials.sql` then `database/sqlserver/003_account_confirmation.sql` then `database/sqlserver/004_account_correction.sql` and `database/sqlserver/005_refah_bank.sql`.
 2. Install Microsoft ODBC Driver 18, Python 3.11+ and `pip install -r server/requirements.txt`.
 3. Set `SQLSERVER_CONNECTION_STRING`, `JWT_PRIVATE_KEY_PEM` (RS256 signing key, server only), `JWT_PUBLIC_KEY_PEM` (matching verification key) and `SMS_ENCRYPTION_KEY_BASE64` (generate using `cryptography.fernet.Fernet.generate_key()`).
 4. Start from repo root: `uvicorn server.app.main:app --host 127.0.0.1 --port 8000`. Create `server/__init__.py` if needed for your packaging setup.
