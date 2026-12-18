@@ -55,6 +55,43 @@ jobs:
           done
           adb -s emulator-5554 shell input keyevent 82
           gradle --no-daemon connectedDebugAndroidTest
+          # Install the exact binary that will be delivered, on the disposable emulator.
+          adb -s emulator-5554 install -r app/build/outputs/apk/debug/app-debug.apk
+          adb -s emulator-5554 shell pm clear com.smsread.app | grep -Fx Success
+          adb -s emulator-5554 shell am start -W -n com.smsread.app/.MainActivity | tee "$RUNNER_TEMP/launch.txt"
+          grep -Eq '^Status: ok' "$RUNNER_TEMP/launch.txt"
+          sleep 3
+          adb -s emulator-5554 shell pidof com.smsread.app
+      - name: Prepare verified debug APK
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/apk-staging"
+          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/apk-staging/sms-read-debug.apk"
+          cp docs/ANDROID_TEST_GUIDE.fa.md "$RUNNER_TEMP/apk-staging/ANDROID_TEST_GUIDE.fa.md"
+          cd "$RUNNER_TEMP/apk-staging"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs sms-read-debug.apk > signing-info.txt
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging sms-read-debug.apk > apk-info.txt
+          grep -E "^package: name='com[.]smsread[.]app' " apk-info.txt
+          grep -Fx "sdkVersion:'26'" apk-info.txt
+          {
+            printf 'commit=%s\n' "$GITHUB_SHA"
+            printf 'ref=%s\n' "$GITHUB_REF"
+            printf 'run_id=%s\n' "$GITHUB_RUN_ID"
+            printf 'android_run_attempt=%s\n' "$GITHUB_RUN_ATTEMPT"
+            printf 'variant=debug\n'
+            printf 'purpose=isolated physical-device testing only\n'
+          } > build-info.txt
+          sha256sum sms-read-debug.apk > SHA256SUMS
+      - name: Stage verified APK (not yet approved by all CI jobs)
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk-staging
+          path: ${{ runner.temp }}/apk-staging/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
       - name: Upload storage test results
         if: always()
         uses: actions/upload-artifact@v4
@@ -110,3 +147,32 @@ jobs:
         run: |
           docker logs --tail 80 sms-read-ci-db || true
           docker rm -f sms-read-ci-db || true
+  publish-test-apk:
+    name: Publish tested debug APK
+    needs: [android, server, sqlserver-integration]
+    if: ${{ success() && github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download staged APK from this run
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apk-staging
+          path: verified-apk
+      - name: Verify artifact checksum and source
+        working-directory: verified-apk
+        run: |
+          set -euo pipefail
+          grep -Fx "commit=$GITHUB_SHA" build-info.txt
+          grep -Fx "run_id=$GITHUB_RUN_ID" build-info.txt
+          sha256sum --strict -c SHA256SUMS
+          test -s signing-info.txt
+          test -s apk-info.txt
+          test -s ANDROID_TEST_GUIDE.fa.md
+      - name: Publish APK only after successful CI
+        uses: actions/upload-artifact@v4
+        with:
+          name: sms-read-test-apk-${{ github.sha }}
+          path: verified-apk/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
