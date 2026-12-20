@@ -3,6 +3,14 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.kapt")
 }
+// The lower version is a test fixture built exclusively by GitHub CI.
+val currentVersionCode = 5
+val currentVersionName = "0.1.4"
+val upgradeFixture = providers.gradleProperty("smsReadUpgradeFixture").orNull
+require(upgradeFixture == null || (upgradeFixture == "true" &&
+    providers.environmentVariable("GITHUB_ACTIONS").orNull == "true")) {
+    "The lower-version upgrade fixture is restricted to CI"
+}
 android {
     namespace = "com.smsread.app"
     compileSdk = 35
@@ -10,8 +18,8 @@ android {
         applicationId = "com.smsread.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.1.3"
+        versionCode = if (upgradeFixture == "true") currentVersionCode - 1 else currentVersionCode
+        versionName = if (upgradeFixture == "true") "$currentVersionName-upgrade-fixture" else currentVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     compileOptions {

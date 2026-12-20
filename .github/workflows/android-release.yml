@@ -1,0 +1,83 @@
+name: Android Release
+on:
+  push:
+    tags: ['android-v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  validate:
+    # The same test suite and tested unsigned artifact as the development CI.
+    uses: ./.github/workflows/ci.yml
+  sign:
+    name: Android Release — sign APK with owner key
+    needs: validate
+    if: ${{ success() && startsWith(github.ref, 'refs/tags/android-v') }}
+    runs-on: ubuntu-latest
+    environment: android-release
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android build tools
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"'
+      - name: Download candidate from this exact successful run
+        uses: actions/download-artifact@v4
+        with:
+          name: sms-read-signing-candidate-${{ github.sha }}
+          path: candidate
+      - name: Verify source and the pinned version
+        run: |
+          set -euo pipefail
+          cd candidate
+          grep -Fx "commit=$GITHUB_SHA" build-info.txt
+          grep -Fx "run_id=$GITHUB_RUN_ID" build-info.txt
+          grep -Fx 'variant=release-unsigned' build-info.txt
+          sha256sum --strict -c SHA256SUMS
+          version=$(sed -n "s/^package:.* versionName='\([^']*\)'.*/\1/p" apk-info.txt)
+          test -n "$version"
+          test "$GITHUB_REF_NAME" = "android-v$version"
+      - name: Sign release (no keys or passwords included in artifacts)
+        env:
+          SMS_READ_KEYSTORE_BASE64: ${{ secrets.SMS_READ_KEYSTORE_BASE64 }}
+          SMS_READ_KEYSTORE_PASSWORD: ${{ secrets.SMS_READ_KEYSTORE_PASSWORD }}
+          SMS_READ_KEY_PASSWORD: ${{ secrets.SMS_READ_KEY_PASSWORD }}
+          SMS_READ_CERT_SHA256: ${{ vars.SMS_READ_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          : "${SMS_READ_KEYSTORE_BASE64:?Missing protected environment keystore secret}"
+          : "${SMS_READ_KEYSTORE_PASSWORD:?Missing protected environment password secret}"
+          : "${SMS_READ_CERT_SHA256:?Missing pinned owner certificate fingerprint}"
+          umask 077
+          private=$(mktemp -d "$RUNNER_TEMP/sms-read-owner-sign.XXXXXX")
+          trap 'rm -rf -- "$private"' EXIT
+          # Base64 is transport encoding, not encryption. It exists only in the protected secret.
+          printf '%s' "$SMS_READ_KEYSTORE_BASE64" | base64 --decode > "$private/owner.p12"
+          unset SMS_READ_KEYSTORE_BASE64
+          mkdir -p release
+          expected=$(awk '$2 == "sms-read-release-unsigned.apk" { print $1 }' candidate/SHA256SUMS)
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          python3 candidate/sign_android_apk.py \
+            --input candidate/sms-read-release-unsigned.apk --output release/sms-read-release.apk \
+            --keystore "$private/owner.p12" --alias sms-read --build-tools "$bt" \
+            --expected-sha256 "$expected" --expected-cert "$SMS_READ_CERT_SHA256"
+          unset SMS_READ_KEYSTORE_PASSWORD SMS_READ_KEY_PASSWORD
+          "$bt/apksigner" verify --verbose --print-certs release/sms-read-release.apk > release/signing-info.txt
+          "$bt/aapt" dump badging release/sms-read-release.apk > release/apk-info.txt
+          cmp candidate/apk-info.txt release/apk-info.txt
+          cp candidate/build-info.txt release/build-info.txt
+          printf 'signed_variant=release\n' >> release/build-info.txt
+          cp candidate/ANDROID_SIGNING.fa.md release/ANDROID_SIGNING.fa.md
+          cp candidate/ANDROID_TEST_GUIDE.fa.md release/ANDROID_TEST_GUIDE.fa.md
+          (cd release && sha256sum sms-read-release.apk > SHA256SUMS)
+      - name: Upload signed Android Release
+        uses: actions/upload-artifact@v4
+        with:
+          name: SMS-Read-Android-Release-${{ github.ref_name }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 30

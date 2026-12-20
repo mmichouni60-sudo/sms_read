@@ -1,5 +1,9 @@
 name: Phase 5 CI
-on: [push, pull_request]
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -17,7 +21,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - run: gradle --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest lintDebug
+      - name: Test release signing preflight
+        run: python3 tools/android/test_sign_android_apk.py -v
+      - name: Build lower-version upgrade fixture (CI only)
+        working-directory: mobile/android
+        run: |
+          gradle --no-daemon -PsmsReadUpgradeFixture=true assembleRelease
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/sms-read-upgrade-old.apk"
+      - run: gradle --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest assembleRelease lintDebug
         working-directory: mobile/android
       - name: Print full lint report
         if: always()
@@ -62,8 +73,9 @@ jobs:
           grep -Eq '^Status: ok' "$RUNNER_TEMP/launch.txt"
           sleep 3
           adb -s emulator-5554 shell pidof com.smsread.app
+          bash ../../tools/android/test_signed_upgrade.sh
       - name: Prepare verified debug APK
-        if: github.event_name == 'push'
+        if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/apk-staging"
@@ -84,11 +96,41 @@ jobs:
           } > build-info.txt
           sha256sum sms-read-debug.apk > SHA256SUMS
       - name: Stage verified APK (not yet approved by all CI jobs)
-        if: github.event_name == 'push'
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: android-apk-staging
           path: ${{ runner.temp }}/apk-staging/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+      - name: Stage unsigned release candidate
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/signing-candidate"
+          cp mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/signing-candidate/sms-read-release-unsigned.apk"
+          cp tools/android/sign_android_apk.py docs/ANDROID_SIGNING.fa.md docs/ANDROID_TEST_GUIDE.fa.md "$RUNNER_TEMP/signing-candidate/"
+          cd "$RUNNER_TEMP/signing-candidate"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging sms-read-release-unsigned.apk > apk-info.txt
+          grep -E "^package: name='com[.]smsread[.]app' " apk-info.txt
+          if grep -Fx application-debuggable apk-info.txt; then echo 'Debuggable release candidate' >&2; exit 1; fi
+          if "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify sms-read-release-unsigned.apk; then
+            echo "Release candidate must be unsigned" >&2; exit 1
+          fi
+          {
+            printf 'commit=%s\n' "$GITHUB_SHA"
+            printf 'ref=%s\n' "$GITHUB_REF"
+            printf 'run_id=%s\n' "$GITHUB_RUN_ID"
+            printf 'variant=release-unsigned\n'
+          } > build-info.txt
+          sha256sum sms-read-release-unsigned.apk sign_android_apk.py ANDROID_SIGNING.fa.md ANDROID_TEST_GUIDE.fa.md apk-info.txt build-info.txt > SHA256SUMS
+      - name: Upload candidate staging (not approved by all jobs yet)
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release-candidate-staging
+          path: ${{ runner.temp }}/signing-candidate/
           if-no-files-found: error
           overwrite: true
           retention-days: 7
@@ -150,7 +192,7 @@ jobs:
   publish-test-apk:
     name: Publish tested debug APK
     needs: [android, server, sqlserver-integration]
-    if: ${{ success() && github.event_name == 'push' }}
+    if: ${{ success() && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     steps:
       - name: Download staged APK from this run
@@ -173,6 +215,32 @@ jobs:
         with:
           name: sms-read-test-apk-${{ github.sha }}
           path: verified-apk/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  publish-signing-candidate:
+    name: Publish tested unsigned release candidate
+    needs: [android, server, sqlserver-integration]
+    if: ${{ success() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-release-candidate-staging
+          path: candidate
+      - name: Verify candidate checksum and source
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          grep -Fx "commit=$GITHUB_SHA" build-info.txt
+          grep -Fx "run_id=$GITHUB_RUN_ID" build-info.txt
+          grep -Fx 'variant=release-unsigned' build-info.txt
+          sha256sum --strict -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sms-read-signing-candidate-${{ github.sha }}
+          path: candidate/
           if-no-files-found: error
           overwrite: true
           retention-days: 30
