@@ -20,7 +20,7 @@ internal object BankTemplateParser {
     private val saderatAmount = Regex("""$MONEY[ \t]*([+-])""")
     private val saderatHeader = Regex("""بانک[ \t]+صادرات[ \t]+ایران""")
     private val refahHeader = Regex("""بانک[ \t]+رفاه""")
-    private val refahAmount = Regex("""(خرید|برداشت)[ \t]*:?[ \t]*$MONEY[ \t]*-""")
+    private val refahAmount = Regex("""(خرید|برداشت|کارت)[ \t]*:?[ \t]*$MONEY[ \t]*-""")
     // This optional descriptive line is retained only as part of encrypted raw SMS.
     private val refahInternetDetail = Regex("""خرید[ \t]+اینترنتی[ \t]+از[ \t]+[^\n]{1,200}""")
 

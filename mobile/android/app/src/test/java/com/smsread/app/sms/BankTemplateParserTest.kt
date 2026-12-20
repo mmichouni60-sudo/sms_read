@@ -55,6 +55,31 @@ class BankTemplateParserTest {
             3250000, 10000000, "****6789", "05/08/15 07:14")
     }
 
+    @Test fun refahCardTransferDebit() {
+        // Anonymized layout from a physical-device report; every value is synthetic.
+        val card = refah.replace("خرید", "کارت")
+        check("00000", card, Bank.REFAH, Direction.WITHDRAWAL,
+            1250000, 9990000, "****6789", "08/15 07:13")
+        val variant = card.replace("بانک", "بانك").replace("کارت", "كارت")
+            .replace("1,250,000-", " : ۱٬۲۵۰٬۰۰۰ - ")
+        check("Bank Refah", variant, Bank.REFAH, Direction.WITHDRAWAL,
+            1250000, 9990000, "****6789", "08/15 07:13")
+        val toman = BankSmsParser.parse("00000", card, mapOf(Bank.REFAH to TemplateMoneyUnit.TOMAN))!!
+        assertEquals(12500000L, toman.amountIrr)
+        assertEquals(99900000L, toman.balanceIrr)
+        assertNull(BankSmsParser.parse("00000", card))
+        assertNull(BankSmsParser.parse("Bank Mellat", card, rial))
+        for (invalid in listOf(
+            card.replace("1,250,000-", "1,250,000+"),
+            card.replace("1,250,000-", "1,250,000"),
+            card.replace("1,250,000-", "1,25,000-"),
+            card.replace("مانده9,990,000\n", ""),
+            card.replace("08/15-07:13", "08/32-07:13"),
+            card.replace("مانده", "خرید اینترنتی از فروشگاه الف\nمانده"),
+            card + "\nرمز 123456"
+        )) assertNull(invalid, BankSmsParser.parse("00000", invalid, rial))
+    }
+
     @Test fun unitlessRequiresExplicitBankPreferenceAndTomanIsConverted() {
         for ((sender, body) in listOf("Bank Mellat" to mellat, "B.Pasargad" to pasargad,
             "00000" to saderat, "00000" to refah)) {
