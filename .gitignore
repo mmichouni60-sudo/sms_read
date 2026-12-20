@@ -1,0 +1,11 @@
+# Never commit Android signing material, local SDK configuration, or built APKs.
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.pkcs12
+*.apk
+local.properties
+.gradle/
+**/build/
+__pycache__/
