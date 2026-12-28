@@ -47,6 +47,7 @@ jobs:
           SMS_READ_KEYSTORE_PASSWORD: ${{ secrets.SMS_READ_KEYSTORE_PASSWORD }}
           SMS_READ_KEY_PASSWORD: ${{ secrets.SMS_READ_KEY_PASSWORD }}
           SMS_READ_CERT_SHA256: ${{ vars.SMS_READ_CERT_SHA256 }}
+          SMS_READ_KEY_ALIAS: ${{ vars.SMS_READ_KEY_ALIAS || 'sms-read' }}
         run: |
           set -euo pipefail
           : "${SMS_READ_KEYSTORE_BASE64:?Missing protected environment keystore secret}"
@@ -63,7 +64,7 @@ jobs:
           bt="$ANDROID_HOME/build-tools/35.0.0"
           python3 candidate/sign_android_apk.py \
             --input candidate/sms-read-release-unsigned.apk --output release/sms-read-release.apk \
-            --keystore "$private/owner.p12" --alias sms-read --build-tools "$bt" \
+            --keystore "$private/owner.p12" --alias "$SMS_READ_KEY_ALIAS" --build-tools "$bt" \
             --expected-sha256 "$expected" --expected-cert "$SMS_READ_CERT_SHA256"
           unset SMS_READ_KEYSTORE_PASSWORD SMS_READ_KEY_PASSWORD
           "$bt/apksigner" verify --verbose --print-certs release/sms-read-release.apk > release/signing-info.txt

@@ -22,7 +22,9 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Test release signing preflight
-        run: python3 tools/android/test_sign_android_apk.py -v
+        run: |
+          python3 tools/android/test_sign_android_apk.py -v
+          python3 tools/android/test_setup_release_key.py -v
       - name: Build lower-version upgrade fixture (CI only)
         working-directory: mobile/android
         run: |
