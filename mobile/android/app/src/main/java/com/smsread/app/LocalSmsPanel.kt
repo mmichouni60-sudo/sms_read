@@ -34,6 +34,7 @@ internal class LocalSmsPanel(
     }
 ) {
     private data class Cursor(val millis: Long, val id: String)
+    private data class Filter(val bank: String? = null, val direction: String? = null)
     private val pageSize = 25
     private val units = TemplateUnitSettings(activity)
     private val unitStatus = label("")
@@ -41,11 +42,19 @@ internal class LocalSmsPanel(
     private var next: Cursor? = null
     private var statsJob: Job? = null
     private var pageJob: Job? = null
+    private var countJob: Job? = null
+    private var running = false
+    private var filter = Filter()
 
     val view = column()
     private val permission = label("")
     private val stats = label("در حال خواندن آمار محلی…")
     private val status = label("در حال خواندن تراکنش‌ها…")
+    private val count = label("در حال شمارش نتایج…")
+    private val bankOptions = OfflineSmsPresentation.bankFilters
+    private val directionOptions = OfflineSmsPresentation.directionFilters
+    private val bankSpinner = filterSpinner(bankOptions, "فیلتر بانک")
+    private val directionSpinner = filterSpinner(directionOptions, "فیلتر نوع تراکنش")
     private val rows = column()
     private val first = button("آخرین تراکنش‌ها") { loadPage(null) }
     private val older = button("قدیمی‌تر") { next?.let { loadPage(it) } }
@@ -61,12 +70,59 @@ internal class LocalSmsPanel(
         updateUnitStatus()
         view.addView(button("آزمایش متن پیامک (بدون ذخیره)") { showPreview() })
         view.addView(refresh)
+        view.addView(label("فیلتر تراکنش‌ها", 18f, true))
+        view.addView(bankSpinner)
+        view.addView(directionSpinner)
+        view.addView(button("حذف فیلترها") {
+            bankSpinner.setSelection(0)
+            directionSpinner.setSelection(0)
+            applySelectedFilter()
+        })
+        view.addView(count)
         view.addView(status)
         view.addView(rows)
         first.isEnabled = false
         older.isEnabled = false
         view.addView(first)
         view.addView(older)
+        val listener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                applySelectedFilter()
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+        bankSpinner.onItemSelectedListener = listener
+        directionSpinner.onItemSelectedListener = listener
+    }
+
+    private fun selectedFilter() = Filter(
+        bankOptions.getOrNull(bankSpinner.selectedItemPosition)?.first,
+        directionOptions.getOrNull(directionSpinner.selectedItemPosition)?.first
+    )
+
+    private fun applySelectedFilter() {
+        val selected = selectedFilter()
+        if (!running || selected == filter) return
+        filter = selected
+        loadCount()
+        loadPage(null) // A cursor belongs to its filter; never carry it into a different one.
+    }
+
+    private fun loadCount() {
+        countJob?.cancel()
+        count.text = "در حال شمارش نتایج…"
+        val selected = filter
+        countJob = scope.launch {
+            try {
+                daoProvider().observeLocalFilteredCount(selected.bank, selected.direction).collect {
+                    count.text = OfflineSmsPresentation.filteredCount(it)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                count.text = "شمارش نتایج ناموفق بود؛ به‌روزرسانی را بزنید."
+            }
+        }
     }
 
     fun updatePermission() {
@@ -81,6 +137,10 @@ internal class LocalSmsPanel(
 
     fun start() {
         stop()
+        running = true
+        val selected = selectedFilter()
+        if (filter != selected) cursor = null
+        filter = selected
         updatePermission()
         stats.text = "در حال خواندن آمار محلی…"
         statsJob = scope.launch {
@@ -92,14 +152,18 @@ internal class LocalSmsPanel(
                 stats.text = "خواندن دیتابیس محلی ناموفق بود. اطلاعات را حذف نکنید؛ دوباره تلاش کنید."
             }
         }
+        loadCount()
         loadPage(cursor)
     }
 
     fun stop() {
+        running = false
         statsJob?.cancel()
         pageJob?.cancel()
+        countJob?.cancel()
         statsJob = null
         pageJob = null
+        countJob = null
     }
 
     private fun loadPage(before: Cursor?) {
@@ -110,9 +174,11 @@ internal class LocalSmsPanel(
         first.isEnabled = before != null
         rows.removeAllViews()
         status.text = "در حال خواندن تراکنش‌ها…"
+        val selected = filter
         pageJob = scope.launch {
             try {
-                daoProvider().observeLocalPage(before?.millis, before?.id, pageSize + 1).collect { items ->
+                daoProvider().observeLocalPage(before?.millis, before?.id, pageSize + 1,
+                    selected.bank, selected.direction).collect { items ->
                     // Keep the viewport bounded, even with thousands of stored messages.
                     val visible = items.take(pageSize)
                     next = if (items.size > pageSize) visible.last().let { Cursor(it.receivedAtMillis, it.eventId) } else null
@@ -127,7 +193,9 @@ internal class LocalSmsPanel(
                         })
                     }
                     status.text = if (visible.isEmpty()) {
-                        if (before == null) "هنوز پیامک بانکی ذخیره نشده است." else "تراکنش قدیمی دیگری وجود ندارد."
+                        if (before != null) "تراکنش قدیمی دیگری وجود ندارد."
+                        else if (selected != Filter()) "تراکنشی مطابق فیلتر یافت نشد."
+                        else "هنوز پیامک بانکی ذخیره نشده است."
                     } else "نمایش ${visible.size} تراکنش؛ جدیدترین ابتدا"
                     older.isEnabled = next != null
                 }
@@ -224,6 +292,14 @@ internal class LocalSmsPanel(
         dialog.show()
     }
 
+    private fun filterSpinner(options: List<Pair<String?, String>>, description: String) =
+        Spinner(activity).apply {
+            adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_item, options.map { it.second }).apply {
+                setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            }
+            contentDescription = description
+        }
+
     private fun dp(value: Int) = (value * activity.resources.displayMetrics.density + 0.5f).toInt()
     private fun column() = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
@@ -246,6 +322,13 @@ internal object OfflineSmsPresentation {
     private val banks = mapOf("MELLI" to "ملی", "MELLAT" to "ملت", "SADERAT" to "صادرات",
         "PARSIAN" to "پارسیان", "SAMAN" to "سامان", "PASARGAD" to "پاسارگاد",
         "TEJARAT" to "تجارت", "KESHAVARZI" to "کشاورزی", "REFAH" to "رفاه")
+
+    val bankFilters: List<Pair<String?, String>> = listOf(null to "همه بانک‌ها") +
+        banks.map { (code, name) -> code to "بانک $name" }
+    val directionFilters: List<Pair<String?, String>> = listOf(null to "همه انواع تراکنش",
+        "DEPOSIT" to "واریز", "WITHDRAWAL" to "برداشت")
+
+    fun filteredCount(value: Long) = "تعداد کل نتایج فیلتر: ${number(value)}"
 
     private fun number(value: Long) = NumberFormat.getIntegerInstance(Locale.forLanguageTag("fa-IR")).format(value)
     private fun money(value: Long?) = value?.let { number(it) + " ریال" } ?: "نامشخص"

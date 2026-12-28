@@ -60,11 +60,19 @@ interface SmsEventDao {
     @Query("""SELECT eventId, receivedAtMillis, bankCode, direction, amountIrr, balanceIrr,
         accountHint, dateText, parseStatus, syncStatus, attemptCount
         FROM sms_events
-        WHERE (:beforeMillis IS NULL OR receivedAtMillis < :beforeMillis
-            OR (receivedAtMillis = :beforeMillis AND eventId < :beforeId))
+        WHERE (:bankCode IS NULL OR bankCode = :bankCode)
+            AND (:direction IS NULL OR direction = :direction)
+            AND (:beforeMillis IS NULL OR receivedAtMillis < :beforeMillis
+                OR (receivedAtMillis = :beforeMillis AND eventId < :beforeId))
         ORDER BY receivedAtMillis DESC, eventId DESC LIMIT :limit""")
-    fun observeLocalPage(beforeMillis: Long?, beforeId: String?, limit: Int):
+    fun observeLocalPage(beforeMillis: Long?, beforeId: String?, limit: Int,
+                         bankCode: String? = null, direction: String? = null):
         kotlinx.coroutines.flow.Flow<List<LocalSmsSummary>>
+
+    @Query("""SELECT COUNT(*) FROM sms_events
+        WHERE (:bankCode IS NULL OR bankCode = :bankCode)
+            AND (:direction IS NULL OR direction = :direction)""")
+    fun observeLocalFilteredCount(bankCode: String?, direction: String?): kotlinx.coroutines.flow.Flow<Long>
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(event: SmsEvent)

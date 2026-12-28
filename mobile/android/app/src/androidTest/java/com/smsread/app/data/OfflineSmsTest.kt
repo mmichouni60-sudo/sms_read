@@ -79,6 +79,44 @@ class OfflineSmsTest {
         assertEquals("new", dao.observeLocalPage(null, null, 2).first().first().eventId)
     }
 
+    @Test fun filtersCombineAcrossAllStoredRowsBeforePagination() = runBlocking {
+        listOf(
+            event("a", 100).copy(bankCode = "REFAH", direction = "WITHDRAWAL"),
+            event("b", 200).copy(bankCode = "REFAH", direction = "WITHDRAWAL"),
+            event("c", 200).copy(bankCode = "REFAH", direction = "WITHDRAWAL"),
+            event("d", 200).copy(bankCode = "REFAH", direction = "DEPOSIT"),
+            event("e", 300).copy(bankCode = "MELLAT", direction = "WITHDRAWAL"),
+            event("f", 400)
+        ).forEach { dao.insert(it) }
+        assertEquals(6L, dao.observeLocalFilteredCount(null, null).first())
+        assertEquals(4L, dao.observeLocalFilteredCount("REFAH", null).first())
+        assertEquals(4L, dao.observeLocalFilteredCount(null, "WITHDRAWAL").first())
+        assertEquals(3L, dao.observeLocalFilteredCount("REFAH", "WITHDRAWAL").first())
+        val page = dao.observeLocalPage(null, null, 2, "REFAH", "WITHDRAWAL").first()
+        assertEquals(listOf("c", "b"), page.map { it.eventId })
+        val anchor = page.last()
+        assertEquals(listOf("a"), dao.observeLocalPage(anchor.receivedAtMillis, anchor.eventId, 2,
+            "REFAH", "WITHDRAWAL").first().map { it.eventId })
+        assertEquals(0L, dao.observeLocalFilteredCount("MELLI", null).first())
+        assertTrue(dao.observeLocalPage(null, null, 25, "MELLI", null).first().isEmpty())
+        assertEquals(6L, dao.observeLocalStats().first().total)
+        assertEquals(6, dao.pending().size)
+    }
+
+    @Test fun filterCountAndPageUpdateForMatchingNewSms() = runBlocking {
+        dao.insert(event("ignored", 100))
+        val count = async { withTimeout(10000) {
+            dao.observeLocalFilteredCount("REFAH", "WITHDRAWAL").first { it == 1L }
+        } }
+        val rows = async { withTimeout(10000) {
+            dao.observeLocalPage(null, null, 25, "REFAH", "WITHDRAWAL").first { it.size == 1 }
+        } }
+        dao.insert(event("matching", 200).copy(bankCode = "REFAH", direction = "WITHDRAWAL"))
+        assertEquals(1L, count.await())
+        assertEquals("matching", rows.await().single().eventId)
+        assertEquals(2L, dao.observeLocalStats().first().total)
+    }
+
     @Test fun observingStatsAndRowsDetectsNewSmsAndSyncChanges() = runBlocking {
         val changedStats = async { withTimeout(10000) { dao.observeLocalStats().first { it.total == 1L } } }
         val changedPage = async { withTimeout(10000) { dao.observeLocalPage(null, null, 26).first { it.size == 1 } } }
