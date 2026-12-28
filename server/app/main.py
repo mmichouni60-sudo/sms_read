@@ -2,7 +2,10 @@ import hashlib
 import json
 import logging
 from datetime import timezone
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.responses import JSONResponse
 from cryptography.fernet import Fernet
 from .config import config
 from .db import connect
@@ -11,12 +14,37 @@ from .security import Identity, authenticate
 from .device_auth import router as device_auth_router
 from .accounts import router as accounts_router
 from .sms_templates import router as sms_templates_router
+from .panel import router as panel_router
 
 app = FastAPI(title="SMS Read API", version="0.1.0")
 logger = logging.getLogger(__name__)
 app.include_router(device_auth_router)
 app.include_router(accounts_router)
 app.include_router(sms_templates_router)
+app.include_router(panel_router)
+
+
+@app.middleware("http")
+async def protect_panel_responses(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path == "/panel" or request.url.path.startswith("/panel/"):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+            "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    # Never reflect invalid login passwords, templates or other panel input in errors.
+    if request.url.path.startswith("/panel/api/"):
+        return JSONResponse(status_code=422, content={"detail": "Invalid panel request"})
+    return await request_validation_exception_handler(request, exc)
+
 
 @app.get("/health")
 def health():

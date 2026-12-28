@@ -1,4 +1,6 @@
 import unittest
+from unittest.mock import patch
+import os
 from uuid import uuid4
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -60,6 +62,23 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(AccountConfirmation(expected_revision=0).expected_revision, 0)
         with self.assertRaises(ValidationError):
             AccountConfirmation(expected_revision=-1)
+
+    def test_panel_assets_security_headers_and_password_validation(self):
+        page = self.client.get("/panel")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("قالب‌های پیامک بانکی", page.text)
+        self.assertIn("frame-ancestors 'none'", page.headers["content-security-policy"])
+        self.assertEqual(page.headers["cache-control"], "no-store")
+        self.assertEqual(self.client.get("/panel/assets/panel.css").status_code, 200)
+        self.assertEqual(self.client.get("/panel/assets/panel.js").status_code, 200)
+        marker = "sensitive-test-password" * 8
+        with patch.dict(os.environ, {"PANEL_ORIGIN": "https://panel.test"}):
+            response = self.client.post("/panel/api/login", json={"username": "test", "password": marker})
+            self.assertEqual(response.status_code, 422)
+            self.assertNotIn(marker, response.text)
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            self.assertEqual(self.client.get("/panel/api/profile").status_code, 401)
+            self.assertEqual(self.client.post("/panel/api/login", json={"username": "test", "password": "example-password"}).status_code, 403)
 
     def test_template_profile_requires_auth(self):
         headers = {"Authorization": "Basic invalid", "X-Device-Id": str(uuid4())}

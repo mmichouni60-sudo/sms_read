@@ -22,12 +22,16 @@ def load_profile(cursor, user_id: str) -> ProfileSnapshot:
     return profile
 
 
+def read_catalog(cursor):
+    cursor.execute("SELECT BankCode,DisplayNameFa FROM finance.Bank ORDER BY BankCode")
+    return {"banks": [{"bank_code": row[0], "display_name_fa": row[1]} for row in cursor.fetchall()]}
+
+
 @router.get("/sms-template-catalog")
 def catalog(response: Response, identity: Identity = Depends(authenticate)):
     response.headers["Cache-Control"] = "no-store"
     with account_transaction(identity) as cursor:
-        cursor.execute("SELECT BankCode,DisplayNameFa FROM finance.Bank ORDER BY BankCode")
-        return {"banks": [{"bank_code": row[0], "display_name_fa": row[1]} for row in cursor.fetchall()]}
+        return read_catalog(cursor)
 
 
 @router.get("/sms-template-profile", response_model=ProfileSnapshot)
@@ -42,30 +46,35 @@ def replace_profile(payload: ProfileUpdate, response: Response, identity: Identi
     response.headers["Cache-Control"] = "no-store"
     user_id = str(identity.user_id)
     with account_transaction(identity) as cursor:
-        current = load_profile(cursor, user_id)
-        if current.revision != payload.expected_revision:
-            raise HTTPException(409, "Template profile has changed; load the latest revision")
-        if current.revision == MAX_REVISION:
-            raise HTTPException(409, "Template profile revision exhausted")
-        cursor.execute("SELECT BankCode FROM finance.Bank")
-        known = {row[0] for row in cursor.fetchall()}
-        if any(template.bank_code not in known for template in payload.templates):
-            raise HTTPException(422, "Unknown bank in template profile")
-        if current.configured and current.templates == payload.templates:
-            return current  # A no-op save need not invalidate device caches.
-        updated = ProfileSnapshot(revision=current.revision + 1, configured=True, templates=payload.templates)
-        encrypted = key_cipher().encrypt(updated.model_dump_json().encode("utf-8"))
-        if current.configured:
-            cursor.execute(
-                "UPDATE finance.UserSmsTemplateProfile SET Revision=?,SchemaVersion=?,PayloadCipher=?,"
-                "UpdatedByDeviceId=?,UpdatedAtUtc=SYSUTCDATETIME() WHERE UserId=? AND Revision=?",
-                updated.revision, updated.schema_version, encrypted, str(identity.device_id), user_id, current.revision
-            )
-            if cursor.rowcount != 1:
-                raise HTTPException(409, "Template profile has changed; reload")
-        else:
-            cursor.execute(
-                "INSERT INTO finance.UserSmsTemplateProfile(UserId,Revision,SchemaVersion,PayloadCipher,UpdatedByDeviceId)"
-                " VALUES (?,?,?,?,?)", user_id, updated.revision, updated.schema_version, encrypted, str(identity.device_id)
-            )
-        return updated
+        return save_profile(cursor, user_id, str(identity.device_id), payload)
+
+
+def save_profile(cursor, user_id: str, device_id: str | None, payload: ProfileUpdate) -> ProfileSnapshot:
+    via = "DEVICE" if device_id is not None else "WEB"
+    current = load_profile(cursor, user_id)
+    if current.revision != payload.expected_revision:
+        raise HTTPException(409, "Template profile has changed; load the latest revision")
+    if current.revision == MAX_REVISION:
+        raise HTTPException(409, "Template profile revision exhausted")
+    cursor.execute("SELECT BankCode FROM finance.Bank")
+    known = {row[0] for row in cursor.fetchall()}
+    if any(template.bank_code not in known for template in payload.templates):
+        raise HTTPException(422, "Unknown bank in template profile")
+    if current.configured and current.templates == payload.templates:
+        return current  # A no-op save need not invalidate device caches.
+    updated = ProfileSnapshot(revision=current.revision + 1, configured=True, templates=payload.templates)
+    encrypted = key_cipher().encrypt(updated.model_dump_json().encode("utf-8"))
+    if current.configured:
+        cursor.execute(
+            "UPDATE finance.UserSmsTemplateProfile SET Revision=?,SchemaVersion=?,PayloadCipher=?,"
+            "UpdatedByDeviceId=?,UpdatedVia=?,UpdatedAtUtc=SYSUTCDATETIME() WHERE UserId=? AND Revision=?",
+            updated.revision, updated.schema_version, encrypted, device_id, via, user_id, current.revision
+        )
+        if cursor.rowcount != 1:
+            raise HTTPException(409, "Template profile has changed; reload")
+    else:
+        cursor.execute(
+            "INSERT INTO finance.UserSmsTemplateProfile(UserId,Revision,SchemaVersion,PayloadCipher,UpdatedByDeviceId,UpdatedVia)"
+            " VALUES (?,?,?,?,?,?)", user_id, updated.revision, updated.schema_version, encrypted, device_id, via
+        )
+    return updated

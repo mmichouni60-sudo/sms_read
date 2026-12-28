@@ -19,6 +19,10 @@ from fastapi.testclient import TestClient
 
 from server.app.config import config
 from server.app.device_auth import digest
+from server.create_web_user import provision
+from uuid import UUID
+from server.app.web_auth import COOKIE
+from server.app.web_passwords import token_digest
 from server.app.main import app
 
 
@@ -55,7 +59,7 @@ class SqlServerIntegrationTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         with closing(pyodbc.connect(cls.dsn, autocommit=True)) as connection:
             cursor = connection.cursor()
-            for name in ("001_initial.sql", "002_device_credentials.sql", "003_account_confirmation.sql", "004_account_correction.sql", "005_refah_bank.sql", "006_user_sms_template_profile.sql"):
+            for name in ("001_initial.sql", "002_device_credentials.sql", "003_account_confirmation.sql", "004_account_correction.sql", "005_refah_bank.sql", "006_user_sms_template_profile.sql", "007_web_panel.sql"):
                 cursor.execute((root / "database/sqlserver" / name).read_text(encoding="utf-8"))
                 # Drain all results so errors in later statements cannot be missed.
                 while cursor.nextset():
@@ -253,6 +257,89 @@ class SqlServerIntegrationTests(unittest.TestCase):
         self.assertEqual(self.client.put(path, headers=headers,
             json={"expected_revision": 0, "templates": []}).status_code, 403)
         self.assertEqual(self.client.get("/v1/sms-template-catalog", headers=headers).status_code, 403)
+
+    def test_web_panel_profile_isolation_csrf_and_mobile_interop(self):
+        user_a, device, creds, _ = self.register()
+        user_b, _ = self.enrollment()
+        name_a, name_b = "web-" + uuid4().hex[:20], "web-" + uuid4().hex[:20]
+        password = "synthetic-web-password"
+        provision(UUID(user_a), name_a, password)
+        provision(UUID(user_b), name_b, password)
+        origin = "https://panel.test"
+        login_headers = {"Origin": origin, "X-SMS-Panel": "1"}
+        with patch.dict(os.environ, {"PANEL_ORIGIN": origin}), TestClient(app, base_url=origin) as web, TestClient(app, base_url=origin) as other:
+            self.assertEqual(web.get("/panel").status_code, 200)
+            self.assertEqual(web.get("/panel/api/profile").status_code, 401)
+            body = {"username": name_a, "password": password}
+            self.assertEqual(web.post("/panel/api/login", json=body).status_code, 403)
+            self.assertEqual(web.post("/panel/api/login", json=body, headers={**login_headers, "Origin": "https://foreign.test"}).status_code, 403)
+            auth = web.post("/panel/api/login", json=body, headers=login_headers)
+            self.assertEqual(auth.status_code, 200)
+            cookie = auth.headers["set-cookie"].lower()
+            for part in ("__host-sms-read-panel=", "httponly", "secure", "samesite=strict", "path=/"):
+                self.assertIn(part, cookie)
+            self.assertNotIn(password, auth.text)
+            token = web.cookies.get(COOKIE)
+            self.assertNotIn(token, auth.text)
+            self.assertEqual(self.query("SELECT COUNT(*) FROM finance.WebSession WHERE TokenHash=?", token_digest(token))[0][0], 1)
+            self.assertEqual(web.get("/panel/api/session").json()["username"], name_a)
+            self.assertEqual(web.get("/panel/api/profile").json()["revision"], 0)
+            self.assertEqual(web.get("/panel/api/catalog").status_code, 200)
+            mutation = {"expected_revision": 0, "templates": [self.template()]}
+            self.assertEqual(web.put("/panel/api/profile", json=mutation, headers=login_headers).status_code, 403)
+            csrf = {**login_headers, "X-CSRF-Token": auth.json()["csrf_token"]}
+            self.assertEqual(web.put("/panel/api/profile", json=mutation, headers={**csrf, "Origin": "https://foreign.test"}).status_code, 403)
+            saved = web.put("/panel/api/profile", json=mutation, headers=csrf)
+            self.assertEqual(saved.status_code, 200)
+            self.assertEqual(saved.json()["revision"], 1)
+            actor = self.query("SELECT UpdatedVia,UpdatedByDeviceId FROM finance.UserSmsTemplateProfile WHERE UserId=?", user_a)[0]
+            self.assertEqual(tuple(actor), ("WEB", None))
+            mobile = self.client.get("/v1/sms-template-profile", headers=self.headers(device, creds))
+            self.assertEqual(mobile.json(), saved.json())
+            self.assertEqual(web.get("/v1/sms-template-profile").status_code, 422)
+            self.assertEqual(other.post("/panel/api/login", json={"username": name_b, "password": password}, headers=login_headers).status_code, 200)
+            self.assertEqual(other.get("/panel/api/profile").json()["revision"], 0)
+            update = self.client.put("/v1/sms-template-profile", headers=self.headers(device, creds),
+                json={"expected_revision": 1, "templates": []})
+            self.assertEqual(update.status_code, 200)
+            self.assertEqual(update.json()["revision"], 2)
+            self.assertEqual(web.put("/panel/api/profile", json={"expected_revision": 1, "templates": []}, headers=csrf).status_code, 409)
+            self.assertEqual(web.get("/panel/api/profile").json(), update.json())
+            self.assertEqual(web.post("/panel/api/logout", headers=csrf).status_code, 200)
+            self.assertEqual(web.get("/panel/api/profile").status_code, 401)
+            self.assertEqual(web.get("/panel/api/session", headers={"Cookie": COOKIE + "=" + token}).status_code, 401)
+
+    def test_web_login_lock_password_reset_and_session_expiry(self):
+        user, _ = self.enrollment()
+        name = "web-" + uuid4().hex[:20]
+        password = "synthetic-web-password"
+        provision(UUID(user), name, password)
+        origin = "https://panel.test"
+        headers = {"Origin": origin, "X-SMS-Panel": "1"}
+        with patch.dict(os.environ, {"PANEL_ORIGIN": origin}), TestClient(app, base_url=origin) as web:
+            auth = web.post("/panel/api/login", json={"username": name, "password": password}, headers=headers)
+            self.assertEqual(auth.status_code, 200)
+            token = web.cookies.get(COOKIE)
+            self.execute("UPDATE finance.WebSession SET CreatedAtUtc=DATEADD(day,-2,SYSUTCDATETIME()),ExpiresAtUtc=DATEADD(day,-1,SYSUTCDATETIME()) WHERE TokenHash=?", token_digest(token))
+            self.assertEqual(web.get("/panel/api/session").status_code, 401)
+            auth = web.post("/panel/api/login", json={"username": name, "password": password}, headers=headers)
+            self.assertEqual(auth.status_code, 200)
+            for _ in range(5):
+                result = web.post("/panel/api/login", json={"username": name, "password": "wrong-password"}, headers=headers)
+                self.assertEqual(result.status_code, 401)
+            row = self.query("SELECT FailedAttempts,LockedUntilUtc FROM finance.WebCredential WHERE UserId=?", user)[0]
+            self.assertEqual(row[0], 5)
+            self.assertIsNotNone(row[1])
+            self.assertEqual(web.post("/panel/api/login", json={"username": name, "password": password}, headers=headers).status_code, 401)
+            provision(UUID(user), name, "new-synthetic-password", reset=True)
+            self.assertEqual(web.get("/panel/api/session").status_code, 401)
+            self.assertEqual(web.post("/panel/api/login", json={"username": name, "password": password}, headers=headers).status_code, 401)
+            self.assertEqual(web.post("/panel/api/login", json={"username": name, "password": "new-synthetic-password"}, headers=headers).status_code, 200)
+
+    def test_web_panel_migration_is_repeatable(self):
+        root = Path(__file__).resolve().parents[2]
+        self.execute((root / "database/sqlserver/007_web_panel.sql").read_text(encoding="utf-8"))
+        self.assertEqual(self.query("SELECT COUNT(*) FROM sys.columns WHERE object_id=OBJECT_ID('finance.UserSmsTemplateProfile') AND name='UpdatedVia'")[0][0], 1)
 
     def test_enrollment_and_refresh_are_single_use(self):
         user, device, credentials, token = self.register()

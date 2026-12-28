@@ -63,7 +63,7 @@ Explicitly move a previously confirmed parsed transaction to another same-bank a
 ```
 The destination field is required (null means unlink), as are the expected source and revision. Success returns the event ID, nullable account ID, status "corrected", the new assignment revision and a map of affected account IDs to balance status. The server validates ownership, same-bank eligibility and current revision and atomically rebuilds the affected balances and writes a scoped audit row. Original SMS and ingestion payload are unchanged. Moves preserve the confirmed occurrence time; unlink clears it. Stale or ineligible corrections are 409, unknown/foreign account or event is 404, revoked device is 403. No silent retries after an uncertain result: reload the transaction. Requires migration 004.
 
-## SMS template configuration (migration 006, backend first)
+## SMS template configuration (migrations 006–007, backend first)
 
 All routes require the existing bearer token bound to a non-revoked device; user identity is derived from that token, not request fields. Responses use Cache-Control: no-store. These are storage/configuration APIs; Android 0.1.5 does not consume them yet.
 
@@ -98,3 +98,7 @@ Send only template structure with placeholders, no real account numbers, message
 Last accepted sync and pending server reconciliation count.
 
 Current errors: 401 invalid credentials, 409 already registered device, 422 validation failure, 503 temporary database failure. Device revocation and event-ID collision are per-item batch rejections. Rate limiting and request-size limits remain deployment work. Use request IDs; redact sensitive data from logs.
+
+## Browser-only template panel (migration 007)
+
+`/panel` serves the Persian editor. Browser APIs under `/panel/api/`: `POST login` (username/password), `GET session`, `POST logout`, `GET catalog`, `GET profile`, `PUT profile` (same ProfileUpdate schema). Browser-only opaque session cookie, fixed expiry, owner scope derived from SQL session, explicit HTTPS PANEL_ORIGIN and X-SMS-Panel header on POST/PUT, and X-CSRF-Token obtained from authenticated session JSON for writes/logout. Browser credentials cannot be substituted for a mobile bearer and vice versa. Both actors edit one per-user revision stream; SQL records WEB or DEVICE. No public registration. Mobile API behavior is unchanged except migration requirement.
