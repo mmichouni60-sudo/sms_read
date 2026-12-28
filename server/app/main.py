@@ -10,11 +10,13 @@ from .models import BatchIn, BatchOut, ItemResult, TransactionIn
 from .security import Identity, authenticate
 from .device_auth import router as device_auth_router
 from .accounts import router as accounts_router
+from .sms_templates import router as sms_templates_router
 
 app = FastAPI(title="SMS Read API", version="0.1.0")
 logger = logging.getLogger(__name__)
 app.include_router(device_auth_router)
 app.include_router(accounts_router)
+app.include_router(sms_templates_router)
 
 @app.get("/health")
 def health():

@@ -63,6 +63,37 @@ Explicitly move a previously confirmed parsed transaction to another same-bank a
 ```
 The destination field is required (null means unlink), as are the expected source and revision. Success returns the event ID, nullable account ID, status "corrected", the new assignment revision and a map of affected account IDs to balance status. The server validates ownership, same-bank eligibility and current revision and atomically rebuilds the affected balances and writes a scoped audit row. Original SMS and ingestion payload are unchanged. Moves preserve the confirmed occurrence time; unlink clears it. Stale or ineligible corrections are 409, unknown/foreign account or event is 404, revoked device is 403. No silent retries after an uncertain result: reload the transaction. Requires migration 004.
 
+## SMS template configuration (migration 006, backend first)
+
+All routes require the existing bearer token bound to a non-revoked device; user identity is derived from that token, not request fields. Responses use Cache-Control: no-store. These are storage/configuration APIs; Android 0.1.5 does not consume them yet.
+
+- GET /v1/sms-template-catalog: bank codes and Persian display names from the existing bank catalog.
+- GET /v1/sms-template-profile: `{"schema_version":1,"revision":0,"configured":false,"templates":[]}` for a new user. Revision zero means no remote profile has been configured; an explicitly empty configured profile is different.
+- PUT /v1/sms-template-profile: overwrite only the authenticated user's profile, with the exact `expected_revision` returned from GET. 409 on stale revision. Return the whole saved snapshot with the new revision; a no-op save returns the existing revision. Limit 50 templates.
+
+Example (synthetic, not production sender verification):
+
+```json
+{
+  "schema_version": 1,
+  "expected_revision": 0,
+  "templates": [
+    {
+      "template_id": "d0c983a6-3ca2-4f7e-997e-1a31c8149932",
+      "bank_code": "REFAH",
+      "sender": "TEST.BANK",
+      "direction": "WITHDRAWAL",
+      "unit": "RIAL",
+      "pattern": "حساب{account}\nبرداشت{amount}\nمانده{balance}\n{date}",
+      "date_layout": "JALALI_MONTH_DAY_DASH",
+      "enabled": true
+    }
+  ]
+}
+```
+
+Send only template structure with placeholders, no real account numbers, message bodies, OTPs or credentials. The server validates known bank codes, exact sender identifiers, transaction and balance markers, amount/balance placeholders, optional account/date placeholders, bounded known date layouts, unique IDs and nonduplicate sender/pattern pairs. Templates are declarative literal data, not regex or code. The validator checks structure only; it does not authenticate a sender or exercise Android matching. The snapshot is encrypted with the existing server encryption key. Existing transactions are never modified.
+
 ## Planned: GET /v1/sync/status
 Last accepted sync and pending server reconciliation count.
 

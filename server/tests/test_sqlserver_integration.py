@@ -55,7 +55,7 @@ class SqlServerIntegrationTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         with closing(pyodbc.connect(cls.dsn, autocommit=True)) as connection:
             cursor = connection.cursor()
-            for name in ("001_initial.sql", "002_device_credentials.sql", "003_account_confirmation.sql", "004_account_correction.sql", "005_refah_bank.sql"):
+            for name in ("001_initial.sql", "002_device_credentials.sql", "003_account_confirmation.sql", "004_account_correction.sql", "005_refah_bank.sql", "006_user_sms_template_profile.sql"):
                 cursor.execute((root / "database/sqlserver" / name).read_text(encoding="utf-8"))
                 # Drain all results so errors in later statements cannot be missed.
                 while cursor.nextset():
@@ -177,6 +177,82 @@ class SqlServerIntegrationTests(unittest.TestCase):
         self.assertEqual(tuple(row), ("REFAH", None, "08/15 07:13"))
         self.assertEqual(self.confirm(device, creds, account, event).json()["balance_action"], "no_confirmed_time")
         self.assertEqual(self.account_summary(device, creds, account)["balance_status"], "NO_BALANCE")
+
+    def template(self, **changes):
+        return {"template_id": str(uuid4()), "bank_code": "REFAH", "sender": "TEST.BANK",
+                "direction": "WITHDRAWAL", "unit": "RIAL",
+                "pattern": "حساب{account}\nبرداشت{amount}\nمانده{balance}\n{date}",
+                "date_layout": "JALALI_MONTH_DAY_DASH", **changes}
+
+    def test_template_profiles_are_separate_per_user_and_shared_across_devices(self):
+        a, d1, c1, _ = self.register()
+        _, d2, c2, _ = self.register(user_id=a)
+        b, d3, c3, _ = self.register()
+        path = "/v1/sms-template-profile"
+        h1, h2, h3 = self.headers(d1, c1), self.headers(d2, c2), self.headers(d3, c3)
+        first = self.client.get(path, headers=h1)
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.json(), {"schema_version": 1, "revision": 0, "configured": False, "templates": []})
+        self.assertEqual(first.headers["cache-control"], "no-store")
+        template = self.template()
+        saved = self.client.put(path, headers=h1, json={"expected_revision": 0, "templates": [template]})
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.json()["revision"], 1)
+        self.assertEqual(saved.json()["templates"][0]["pattern"], template["pattern"])
+        self.assertEqual(self.client.get(path, headers=h2).json(), saved.json())
+        self.assertEqual(self.client.get(path, headers=h3).json()["revision"], 0)
+        encrypted = self.query("SELECT PayloadCipher FROM finance.UserSmsTemplateProfile WHERE UserId=?", a)[0][0]
+        self.assertNotIn(template["pattern"].encode(), bytes(encrypted))
+        self.assertIn(template["sender"].encode(), self.cipher.decrypt(bytes(encrypted)))
+        self.assertEqual(self.query("SELECT COUNT(*) FROM finance.UserSmsTemplateProfile WHERE UserId=?", b)[0][0], 0)
+        self.assertEqual(self.client.put(path, headers=h2,
+            json={"expected_revision": 0, "templates": []}).status_code, 409)
+        no_op = self.client.put(path, headers=h2, json={"expected_revision": 1, "templates": [template]})
+        self.assertEqual(no_op.json()["revision"], 1)
+        empty = self.client.put(path, headers=h2, json={"expected_revision": 1, "templates": []})
+        self.assertEqual(empty.json(), {"schema_version": 1, "revision": 2, "configured": True, "templates": []})
+        self.assertEqual(self.client.get(path, headers=h1).json(), empty.json())
+        self.assertEqual(self.client.get(path, headers=h3).json()["revision"], 0)
+
+    def test_template_migration_rerun_and_concurrent_revision_writes(self):
+        root = Path(__file__).resolve().parents[2]
+        self.execute((root / "database/sqlserver/006_user_sms_template_profile.sql").read_text(encoding="utf-8"))
+        user, d1, c1, _ = self.register()
+        _, d2, c2, _ = self.register(user_id=user)
+        path = "/v1/sms-template-profile"
+        self.assertEqual(self.client.put(path, headers=self.headers(d1, c1),
+            json={"expected_revision": 0, "templates": []}).status_code, 200)
+        before = Barrier(2)
+
+        def save(device, credentials, template):
+            with TestClient(app) as client:
+                before.wait(timeout=10)
+                return client.put(path, headers=self.headers(device, credentials),
+                    json={"expected_revision": 1, "templates": [template]}).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            a = executor.submit(save, d1, c1, self.template())
+            b = executor.submit(save, d2, c2, self.template(sender="TEST.OTHER"))
+            self.assertCountEqual([a.result(timeout=30), b.result(timeout=30)], [200, 409])
+        self.assertEqual(self.client.get(path, headers=self.headers(d1, c1)).json()["revision"], 2)
+
+    def test_template_permissions_catalog_and_unknown_bank(self):
+        user, device, credentials, _ = self.register()
+        path = "/v1/sms-template-profile"
+        headers = self.headers(device, credentials)
+        catalog = self.client.get("/v1/sms-template-catalog", headers=headers)
+        self.assertEqual(catalog.status_code, 200)
+        self.assertIn("REFAH", {bank["bank_code"] for bank in catalog.json()["banks"]})
+        unknown = self.client.put(path, headers=headers,
+            json={"expected_revision": 0, "templates": [self.template(bank_code="UNKNOWN")]})
+        self.assertEqual(unknown.status_code, 422)
+        self.assertEqual(self.query("SELECT COUNT(*) FROM finance.UserSmsTemplateProfile WHERE UserId=?", user)[0][0], 0)
+        self.assertEqual(self.client.get(path, headers=self.headers(str(uuid4()), credentials)).status_code, 401)
+        self.execute("UPDATE finance.Device SET RevokedAtUtc=SYSUTCDATETIME() WHERE DeviceId=?", device)
+        self.assertEqual(self.client.get(path, headers=headers).status_code, 403)
+        self.assertEqual(self.client.put(path, headers=headers,
+            json={"expected_revision": 0, "templates": []}).status_code, 403)
+        self.assertEqual(self.client.get("/v1/sms-template-catalog", headers=headers).status_code, 403)
 
     def test_enrollment_and_refresh_are_single_use(self):
         user, device, credentials, token = self.register()

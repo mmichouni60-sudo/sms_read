@@ -61,6 +61,13 @@ class ContractTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             AccountConfirmation(expected_revision=-1)
 
+    def test_template_profile_requires_auth(self):
+        headers = {"Authorization": "Basic invalid", "X-Device-Id": str(uuid4())}
+        self.assertEqual(self.client.get("/v1/sms-template-profile", headers=headers).status_code, 401)
+        self.assertEqual(self.client.put("/v1/sms-template-profile", headers=headers,
+            json={"expected_revision": 0, "templates": []}).status_code, 401)
+        self.assertEqual(self.client.get("/v1/sms-template-catalog", headers=headers).status_code, 401)
+
     def test_account_correction_requires_auth(self):
         response = self.client.post(f"/v1/transactions/{uuid4()}/correct-account",
             headers={"Authorization": "Basic invalid", "X-Device-Id": str(uuid4())}, json={"expected_account_id": str(uuid4()), "destination_account_id": None, "expected_revision": 1})
