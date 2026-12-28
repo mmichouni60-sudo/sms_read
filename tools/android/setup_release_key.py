@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One-time owner setup for SMS Read signing, in a private Codespace.
 Private values are passed only to keytool and encrypted GitHub Secrets via stdin.
-Never replaces a configured key, secret, release tag or existing protections.
+Never replaces a configured key, secret or release tag. Only migrates the old owner-only approval rule.
 """
 import argparse
 import base64
@@ -76,28 +76,19 @@ def check_owner():
 
 
 def ensure_environment(owner_id):
+    """Allow unattended releases, only from the dedicated android-v* tag scope."""
+    expected_policy = {'protected_branches': False, 'custom_branch_policies': True}
+    config = {'reviewers': [], 'wait_timer': 0, 'prevent_self_review': False,
+              'deployment_branch_policy': expected_policy}
     info = api(EP, missing_ok=True)
-    if info is not None and (info.get('protection_rules') or info.get('deployment_branch_policy')):
-        pass  # Existing protections must not be overwritten.
-    else:
+    if info is None or not (info.get('protection_rules') or info.get('deployment_branch_policy')):
         if info is not None and (gh_list('secret') or gh_list('variable')):
             raise SetupError('Environment already contains settings; refusing to alter its protections.')
-        api(EP, 'PUT', {
-            'reviewers': [{'type': 'User', 'id': owner_id}],
-            'prevent_self_review': False,
-            'deployment_branch_policy': {'protected_branches': False, 'custom_branch_policies': True},
-        })
-    info = api(EP)
+        api(EP, 'PUT', config)
+        info = api(EP)
     policy = info.get('deployment_branch_policy') or {}
     if not policy.get('custom_branch_policies') or policy.get('protected_branches'):
         raise SetupError('Existing environment must be restricted to the android-v* release tags.')
-    reviewers = [rule for rule in info.get('protection_rules', []) if rule.get('type') == 'required_reviewers']
-    if not reviewers or any(rule.get('prevent_self_review') for rule in reviewers):
-        raise SetupError('Environment must have owner approval enabled (self-approval allowed).')
-    allowed = [(item.get('type'), item.get('reviewer', {}).get('id'))
-               for rule in reviewers for item in rule.get('reviewers', [])]
-    if allowed != [('User', owner_id)]:
-        raise SetupError('Existing approval rules must name only the repository owner. No rules changed.')
     matching = api(EP + '/deployment-branch-policies?per_page=100')
     policies = matching.get('branch_policies', [])
     if matching.get('total_count') != len(policies):
@@ -107,8 +98,34 @@ def ensure_environment(owner_id):
         policies = api(EP + '/deployment-branch-policies?per_page=100').get('branch_policies', [])
     if [(item.get('name'), item.get('type')) for item in policies] != [('android-v*', 'tag')]:
         raise SetupError('Existing deployment rules are not restricted to android-v* tags. No secrets written.')
-    print('Protected Android release environment: ready')
 
+    # GitHub represents the tag/branch restriction as a branch_policy rule.
+    # Only migrate the old script's exact, owner-only approval rule. Do not remove
+    # unrelated reviewers, wait timers, custom deployment rules or tag restrictions.
+    rules = info.get('protection_rules', [])
+    unexpected = [r for r in rules if r.get('type') not in ('branch_policy', 'required_reviewers')
+                  and not (r.get('type') == 'wait_timer' and r.get('wait_timer') == 0)]
+    if unexpected:
+        raise SetupError('Existing environment has other protection rules; no approval settings changed.')
+    reviewers = [r for r in rules if r.get('type') == 'required_reviewers']
+    if reviewers:
+        allowed = [(item.get('type'), item.get('reviewer', {}).get('id'))
+                   for rule in reviewers for item in rule.get('reviewers', [])]
+        if len(reviewers) != 1 or allowed != [('User', owner_id)] or reviewers[0].get('prevent_self_review'):
+            raise SetupError('Existing approval rules are not the old owner-only configuration; no rules changed.')
+        api(EP, 'PUT', config)
+
+    # Re-read both protection and tag policy before writing secrets.
+    confirmed = api(EP)
+    policy = confirmed.get('deployment_branch_policy') or {}
+    final_policies = api(EP + '/deployment-branch-policies?per_page=100')
+    allowed = [(p.get('name'), p.get('type')) for p in final_policies.get('branch_policies', [])]
+    blocking = [r for r in confirmed.get('protection_rules', []) if r.get('type') != 'branch_policy'
+                and not (r.get('type') == 'wait_timer' and r.get('wait_timer') == 0)]
+    if (blocking or not policy.get('custom_branch_policies') or policy.get('protected_branches')
+            or allowed != [('android-v*', 'tag')] or final_policies.get('total_count') != 1):
+        raise SetupError('Unattended tag-only environment could not be verified; no secrets written.')
+    print('Android release environment: automatic signing, restricted to android-v* tags.')
 
 def fingerprint(value):
     digest = value.replace(':', '').strip().lower()
@@ -241,7 +258,7 @@ def publish():
             return
         api(API + '/git/refs', 'POST', {'ref': 'refs/tags/' + tag, 'sha': head})
         print('Release tag created:', tag)
-    print('Open https://github.com/' + REPO + '/actions and approve Android Release when prompted.')
+    print('Open https://github.com/' + REPO + '/actions to track Android Release. No manual signing approval is required.')
 
 
 def main():

@@ -59,12 +59,65 @@ class SetupSafetyTests(unittest.TestCase):
                 setup.publish()
             self.assertEqual(2, api.call_count)
 
+    def environment(self, rules=None):
+        return {'deployment_branch_policy': {'custom_branch_policies': True, 'protected_branches': False},
+                'protection_rules': [{'type': 'branch_policy'}] + (rules or [])}
+
+    def tag_policy(self):
+        return {'total_count': 1, 'branch_policies': [{'name': 'android-v*', 'type': 'tag'}]}
+
+    def test_new_environment_is_automatic_and_tag_only(self):
+        env, tags = self.environment(), self.tag_policy()
+        empty = {'total_count': 0, 'branch_policies': []}
+        with patch.object(setup, 'api', side_effect=[None, env, env, empty, None, tags, env, tags]) as api:
+            setup.ensure_environment(1)
+            config = api.call_args_list[1].args[2]
+            self.assertEqual([], config['reviewers'])
+            self.assertEqual(0, config['wait_timer'])
+            self.assertTrue(config['deployment_branch_policy']['custom_branch_policies'])
+            self.assertEqual({'name': 'android-v*', 'type': 'tag'}, api.call_args_list[4].args[2])
+
+    def test_automatic_existing_environment_needs_no_write(self):
+        env, tags = self.environment(), self.tag_policy()
+        with patch.object(setup, 'api', side_effect=[env, tags, env, tags]) as api:
+            setup.ensure_environment(1)
+            self.assertTrue(all(call.args[1:] == () for call in api.call_args_list))
+
+    def test_migrate_only_previous_owner_approval(self):
+        env = self.environment([{'type': 'required_reviewers', 'reviewers': [{'type': 'User', 'reviewer': {'id': 1}}]}])
+        tags = self.tag_policy()
+        with patch.object(setup, 'api', side_effect=[env, tags, self.environment(), self.environment(), tags]) as api:
+            setup.ensure_environment(1)
+            self.assertEqual([], api.call_args_list[2].args[2]['reviewers'])
+
     def test_existing_environment_with_other_reviewers_not_overwritten(self):
-        env = {'deployment_branch_policy': {'custom_branch_policies':True, 'protected_branches':False}, 'protection_rules':[{'type':'required_reviewers','reviewers':[{'type':'User','reviewer':{'id':99}}]}]}
-        with patch.object(setup,'api',return_value=env) as api:
+        env = self.environment([{'type':'required_reviewers','reviewers':[{'type':'User','reviewer':{'id':99}}]}])
+        with patch.object(setup,'api',side_effect=[env,self.tag_policy()]) as api:
             with self.assertRaises(setup.SetupError):
                 setup.ensure_environment(1)
             self.assertTrue(all(call.args[1:] == () for call in api.call_args_list))
+
+    def test_other_protections_not_removed(self):
+        env = self.environment([{'type': 'wait_timer', 'wait_timer': 15}])
+        with patch.object(setup, 'api', side_effect=[env, self.tag_policy()]) as api:
+            with self.assertRaises(setup.SetupError):
+                setup.ensure_environment(1)
+            self.assertTrue(all(call.args[1:] == () for call in api.call_args_list))
+
+    def test_refuses_unrestricted_tag_policy(self):
+        env = self.environment()
+        tags = {'total_count': 1, 'branch_policies': [{'name': '*', 'type': 'tag'}]}
+        with patch.object(setup, 'api', side_effect=[env, tags]) as api:
+            with self.assertRaises(setup.SetupError):
+                setup.ensure_environment(1)
+            self.assertTrue(all(call.args[1:] == () for call in api.call_args_list))
+
+    def test_refuses_if_approval_did_not_clear(self):
+        env = self.environment([{'type':'required_reviewers','reviewers':[{'type':'User','reviewer':{'id':1}}]}])
+        tags = self.tag_policy()
+        with patch.object(setup, 'api', side_effect=[env,tags,env,env,tags]):
+            with self.assertRaises(setup.SetupError):
+                setup.ensure_environment(1)
 
     def test_valid_alias(self):
         self.assertTrue(setup.alias_valid('sms-read-2026'))
