@@ -193,6 +193,8 @@ def create_database(admin_dsn, name, login, password):
         cur.execute(f"USE [{name}]")
         cur.execute(f"CREATE USER [{login}] FOR LOGIN [{login}]")
         cur.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON SCHEMA::finance TO [{login}]")
+        # Restore the administrator's database context before returning a pooled connection.
+        cur.execute("USE [master]")
 
 
 def verify_runtime(connection_string, name):

@@ -30,6 +30,8 @@ from server.app.main import app
 class SqlServerIntegrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # Integration-only process: connections must physically close before disposable DB cleanup.
+        pyodbc.pooling = False
         password = os.environ["SMS_READ_TEST_SQL_PASSWORD"]
         if not password or any(ch in password for ch in ";{}"):
             raise ValueError("Invalid local SQL test password")
@@ -109,7 +111,7 @@ class SqlServerIntegrationTests(unittest.TestCase):
                 self.assertEqual(str(conn.cursor().execute("SELECT UserId FROM finance.AppUser").fetchone()[0]).lower(), user)
                 with self.assertRaises(pyodbc.Error):
                     conn.cursor().execute("CREATE TABLE dbo.Forbidden (id int)")
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, 'Database or login already exists'):
                 create_database(self.admin_dsn, name, login, password)
             with closing(pyodbc.connect(runtime, autocommit=True)) as conn:
                 self.assertEqual(conn.cursor().execute("SELECT COUNT(*) FROM finance.AppUser").fetchone()[0], 1)
@@ -117,6 +119,7 @@ class SqlServerIntegrationTests(unittest.TestCase):
             # Generated CI-only names; cleanup never accepts a user database.
             with closing(pyodbc.connect(self.admin_dsn, autocommit=True)) as conn:
                 cur = conn.cursor()
+                cur.execute("USE [master]")
                 login_exists = cur.execute("SELECT SUSER_ID(?)", login).fetchone()[0] is not None
                 if login_exists:
                     cur.execute(f"ALTER LOGIN [{login}] DISABLE")
