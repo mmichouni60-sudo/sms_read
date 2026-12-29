@@ -80,6 +80,16 @@ class ContractTests(unittest.TestCase):
             self.assertEqual(self.client.get("/panel/api/profile").status_code, 401)
             self.assertEqual(self.client.post("/panel/api/login", json={"username": "test", "password": "example-password"}).status_code, 403)
 
+    def test_private_catalog_and_preview_require_web_auth(self):
+        with patch.dict(os.environ, {"PANEL_ORIGIN": "https://panel.test"}):
+            result = self.client.post("/panel/api/banks", json={"display_name_fa":"بانک نمونه"})
+            self.assertEqual(result.status_code, 401)
+            marker = "sensitive-sample" * 200
+            response = self.client.post("/panel/api/preview", json={"sample_text":marker})
+            self.assertEqual(response.status_code,422)
+            self.assertNotIn(marker,response.text)
+            self.assertEqual(response.headers["cache-control"],"no-store")
+
     def test_template_profile_requires_auth(self):
         headers = {"Authorization": "Basic invalid", "X-Device-Id": str(uuid4())}
         self.assertEqual(self.client.get("/v1/sms-template-profile", headers=headers).status_code, 401)

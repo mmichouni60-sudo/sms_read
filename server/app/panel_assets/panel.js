@@ -5,8 +5,8 @@ const number = value => new Intl.NumberFormat("fa-IR").format(value);
 const showNotice = (message, type = "") => { $("notice").textContent = message; $("notice").className = "notice " + type; };
 function setBusy(value) {
   busy = value;
-  for (const id of ["save","reload","new-template","logout"]) $(id).disabled = value;
-  $("login-form").querySelector("button").disabled = value;
+  for (const id of ["save","reload","new-template","logout","cancel"]) $(id).disabled = value;
+  for (const control of document.querySelectorAll("#login-form button, #bank-form button, #bank-form input, #template-form input, #template-form select, #template-form textarea, #template-form button")) control.disabled = value;
 }
 async function api(path, method = "GET", body) {
   const headers = {"X-SMS-Panel": "1"};
@@ -38,7 +38,7 @@ function errorNotice(error) {
 function hideDashboard() {
   session = null; banks = []; draft = []; dirty = false; editing = null; revision = 0; configured = false;
   $("login").hidden = false; $("dashboard").hidden = true; $("account").hidden = true; $("editor").hidden = true;
-  $("username").textContent = ""; $("templates").replaceChildren(); $("pattern").value = ""; $("sender").value = "";
+  $("username").textContent = ""; $("templates").replaceChildren(); $("pattern").value = ""; $("sender").value = ""; $("bank-name").value = ""; clearPreview();
 }
 function bankName(code) { return banks.find(b => b.bank_code === code)?.display_name_fa || code; }
 function render() {
@@ -69,11 +69,20 @@ function applySnapshot(profile) {
   revision = profile.revision; configured = profile.configured; draft = profile.templates.slice(); dirty = false;
   closeEditor(); render();
 }
-async function showDashboard() {
-  const [catalog, profile] = await Promise.all([api("catalog"), api("profile")]);
+function applyCatalog(catalog) {
+  const selected = $("bank").value;
   banks = catalog.banks;
   $("bank").replaceChildren();
-  banks.forEach(b => { const option = document.createElement("option"); option.value = b.bank_code; option.textContent = b.display_name_fa; $("bank").append(option); });
+  banks.forEach(b => { const option = document.createElement("option"); option.value = b.bank_code; option.textContent = b.display_name_fa + (b.is_private ? " (اختصاصی)" : ""); $("bank").append(option); });
+  if (banks.some(b => b.bank_code === selected)) $("bank").value = selected;
+}
+function clearPreview() {
+  $("preview-sender").value = ""; $("preview-text").value = "";
+  $("preview-result").textContent = ""; $("preview-result").hidden = true;
+}
+async function showDashboard() {
+  const [catalog, profile] = await Promise.all([api("catalog"), api("profile")]);
+  applyCatalog(catalog);
   $("username").textContent = session.username;
   $("account").hidden = false; $("login").hidden = true; $("dashboard").hidden = false;
   applySnapshot(profile); showNotice("");
@@ -91,9 +100,9 @@ function openEditor(index = null) {
   $("direction").value = t?.direction || "WITHDRAWAL";
   $("unit").value = t?.unit || "RIAL"; $("pattern").value = t?.pattern || "";
   $("date-layout").value = t?.date_layout || ""; $("enabled").checked = t?.enabled ?? true;
-  $("editor").hidden = false; $("sender").focus();
+  clearPreview(); $("editor").hidden = false; $("sender").focus();
 }
-function closeEditor() { editing = null; $("editor").hidden = true; $("pattern").value = ""; $("sender").value = ""; }
+function closeEditor() { editing = null; $("editor").hidden = true; $("pattern").value = ""; $("sender").value = ""; clearPreview(); }
 $("login-form").addEventListener("submit", async event => {
   event.preventDefault(); if (busy) return;
   setBusy(true);
@@ -104,22 +113,63 @@ $("login-form").addEventListener("submit", async event => {
   finally { setBusy(false); }
 });
 $("new-template").addEventListener("click", () => openEditor());
-$("cancel").addEventListener("click", closeEditor);
+$("cancel").addEventListener("click", () => { if (!busy) closeEditor(); });
 $("example").addEventListener("click", () => {
   if ($("pattern").value && !confirm("الگوی فعلی با نمونه آموزشی جایگزین شود؟")) return;
   $("pattern").value = "حساب{account}\nبرداشت{amount}\nمانده{balance}\n{date}";
-  $("direction").value = "WITHDRAWAL"; $("date-layout").value = "JALALI_MONTH_DAY_DASH";
+  $("direction").value = "WITHDRAWAL"; $("date-layout").value = "JALALI_MONTH_DAY_DASH"; clearPreview();
 });
-$("template-form").addEventListener("submit", event => {
-  event.preventDefault(); if (busy) return;
-  const t = {template_id: editing === null ? crypto.randomUUID() : draft[editing].template_id,
+function editorTemplate() {
+  return {template_id: editing === null ? crypto.randomUUID() : draft[editing].template_id,
     bank_code: $("bank").value, sender: $("sender").value.trim(), direction: $("direction").value,
     unit: $("unit").value, pattern: $("pattern").value.trim(), date_layout: $("date-layout").value || null, enabled: $("enabled").checked};
+}
+$("template-form").addEventListener("submit", event => {
+  event.preventDefault(); if (busy) return;
+  const t = editorTemplate();
   if (!t.bank_code || !t.sender || !t.pattern.includes("{amount}") || !t.pattern.includes("{balance}")) {
     showNotice("بانک، فرستنده دقیق و جای‌نگهدار مبلغ و مانده لازم‌اند.", "error"); return;
   }
   if (editing === null) draft.push(t); else draft[editing] = t;
   dirty = true; closeEditor(); render(); showNotice("پیش‌نویس به‌روزرسانی شد؛ برای ثبت نهایی، تنظیمات را در سرور ذخیره کنید.");
+});
+$("bank-form").addEventListener("submit", async event => {
+  event.preventDefault(); if (busy) return;
+  setBusy(true);
+  try {
+    const bank = await api("banks", "POST", {display_name_fa: $("bank-name").value.trim()});
+    applyCatalog({banks: [...banks, bank]});
+    if (!$("editor").hidden && editing === null) { $("bank").value = bank.bank_code; $("preview-result").hidden = true; $("preview-result").textContent = ""; }
+    $("bank-name").value = "";
+    showNotice("بانک اختصاصی ثبت شد؛ اکنون می‌توانید برای آن قالب بسازید.", "ok");
+  } catch (error) {
+    if (error.status === 409) showNotice("بانکی با این نام در فهرست شما وجود دارد.", "error");
+    else errorNotice(error);
+  } finally { setBusy(false); }
+});
+$("template-form").addEventListener("input", () => { $("preview-result").hidden = true; $("preview-result").textContent = ""; });
+$("preview").addEventListener("click", async () => {
+  if (busy) return;
+  const t = editorTemplate(), sample_sender = $("preview-sender").value, sample_text = $("preview-text").value;
+  if (!sample_sender.trim() || !sample_text.trim() || !t.sender || !t.pattern || !t.bank_code) {
+    showNotice("قالب، فرستنده و متن نمونه ساختگی را کامل کنید.", "error"); return;
+  }
+  setBusy(true);
+  try {
+    const result = await api("preview", "POST", {template:t, sample_sender, sample_text});
+    const p = $("preview-result"); p.hidden = false;
+    const reasons = {SENDER_MISMATCH:"فرستنده مطابق قالب نیست.", TEXT_MISMATCH:"متن کامل با قالب تطبیق ندارد.",
+      INVALID_AMOUNT:"مبلغ یا مانده نامعتبر است.", INVALID_DATE:"اجزای تاریخ یا ساعت نامعتبر است.",
+      INVALID_ACCOUNT:"نشانه حساب نامعتبر است.", AUTHENTICATION_MESSAGE:"پیام احراز هویت پذیرفته نمی‌شود."};
+    p.className = "notice " + (result.matched ? "ok" : "error");
+    if (result.matched) {
+      p.textContent = ["تطبیق اولیه موفق (بدون ذخیره)", result.direction === "DEPOSIT" ? "واریز" : "برداشت",
+        "مبلغ: " + number(BigInt(result.amount_irr)) + " ریال", "مانده: " + number(BigInt(result.balance_irr)) + " ریال",
+        "نشانه حساب: " + (result.account_hint || "ندارد"), "تاریخ گزارش‌شده: " + (result.reported_date || "ندارد")].join("\n");
+    } else p.textContent = reasons[result.reason] || "تطبیق ناموفق";
+    showNotice("");
+  } catch (error) { errorNotice(error); }
+  finally { setBusy(false); }
 });
 $("save").addEventListener("click", async () => {
   if (busy) return;
@@ -133,7 +183,7 @@ $("save").addEventListener("click", async () => {
 $("reload").addEventListener("click", async () => {
   if (busy || ((dirty || !$("editor").hidden) && !confirm("تغییرات محلی کنار گذاشته و نسخه سرور بازخوانی شود؟"))) return;
   setBusy(true);
-  try { applySnapshot(await api("profile")); showNotice("تنظیمات سرور بازخوانی شد.", "ok"); }
+  try { const [catalog, profile] = await Promise.all([api("catalog"), api("profile")]); applyCatalog(catalog); applySnapshot(profile); showNotice("تنظیمات سرور بازخوانی شد.", "ok"); }
   catch (error) { errorNotice(error); }
   finally { setBusy(false); }
 });

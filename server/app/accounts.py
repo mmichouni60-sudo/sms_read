@@ -8,6 +8,7 @@ from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .bank_catalog import bank_is_visible
 from .config import config
 from .db import connect
 from .security import Identity, authenticate
@@ -126,8 +127,7 @@ def create_account(payload: AccountCreate, identity: Identity = Depends(authenti
             if existing[1] != payload.bank_code or decrypt(cipher, existing[2]) != payload.label:
                 raise HTTPException(409, "Account identifier already used")
             return {"account_id": account_id, "status": "existing"}
-        cursor.execute("SELECT 1 FROM finance.Bank WHERE BankCode=?", payload.bank_code)
-        if cursor.fetchone() is None:
+        if not bank_is_visible(cursor, user_id, payload.bank_code):
             raise HTTPException(422, "Unknown bank")
         cursor.execute(
             "INSERT INTO finance.Account(AccountId,UserId,BankCode,LabelCipher) VALUES (?,?,?,?)",

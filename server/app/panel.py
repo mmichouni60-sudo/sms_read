@@ -6,7 +6,9 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from .sms_template_models import ProfileSnapshot, ProfileUpdate
-from .sms_templates import load_profile, read_catalog, save_profile
+from .sms_templates import load_profile, save_profile
+from .bank_catalog import PrivateBankCreate, bank_is_visible, create_private_bank, read_catalog
+from .template_preview import PreviewRequest, preview
 from .web_auth import COOKIE, SESSION_HOURS, authenticated_web, login_user, require_origin
 from .web_passwords import csrf_for, token_digest
 
@@ -64,8 +66,8 @@ def logout(request: Request, response: Response):
 
 @router.get("/api/catalog")
 def catalog(request: Request):
-    with authenticated_web(request) as (cursor, _, _, _):
-        return read_catalog(cursor)
+    with authenticated_web(request) as (cursor, user_id, _, _):
+        return read_catalog(cursor, user_id)
 
 
 @router.get("/api/profile", response_model=ProfileSnapshot)
@@ -78,3 +80,17 @@ def profile(request: Request):
 def update_profile(payload: ProfileUpdate, request: Request):
     with authenticated_web(request, mutate=True) as (cursor, user_id, _, _):
         return save_profile(cursor, user_id, None, payload)
+
+
+@router.post("/api/banks", status_code=201)
+def add_bank(payload: PrivateBankCreate, request: Request):
+    with authenticated_web(request, mutate=True) as (cursor, user_id, _, _):
+        return create_private_bank(cursor, user_id, payload)
+
+
+@router.post("/api/preview")
+def preview_template(payload: PreviewRequest, request: Request):
+    with authenticated_web(request, mutate=True) as (cursor, user_id, _, _):
+        if not bank_is_visible(cursor, user_id, payload.template.bank_code):
+            raise HTTPException(422, "Unknown bank")
+        return preview(payload)

@@ -2,6 +2,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Response
 
 from .accounts import account_transaction, key_cipher
+from .bank_catalog import read_catalog
 from .security import Identity, authenticate
 from .sms_template_models import MAX_REVISION, ProfileSnapshot, ProfileUpdate
 
@@ -22,16 +23,11 @@ def load_profile(cursor, user_id: str) -> ProfileSnapshot:
     return profile
 
 
-def read_catalog(cursor):
-    cursor.execute("SELECT BankCode,DisplayNameFa FROM finance.Bank ORDER BY BankCode")
-    return {"banks": [{"bank_code": row[0], "display_name_fa": row[1]} for row in cursor.fetchall()]}
-
-
 @router.get("/sms-template-catalog")
 def catalog(response: Response, identity: Identity = Depends(authenticate)):
     response.headers["Cache-Control"] = "no-store"
     with account_transaction(identity) as cursor:
-        return read_catalog(cursor)
+        return read_catalog(cursor, str(identity.user_id))
 
 
 @router.get("/sms-template-profile", response_model=ProfileSnapshot)
@@ -56,8 +52,7 @@ def save_profile(cursor, user_id: str, device_id: str | None, payload: ProfileUp
         raise HTTPException(409, "Template profile has changed; load the latest revision")
     if current.revision == MAX_REVISION:
         raise HTTPException(409, "Template profile revision exhausted")
-    cursor.execute("SELECT BankCode FROM finance.Bank")
-    known = {row[0] for row in cursor.fetchall()}
+    known = {bank["bank_code"] for bank in read_catalog(cursor, user_id)["banks"]}
     if any(template.bank_code not in known for template in payload.templates):
         raise HTTPException(422, "Unknown bank in template profile")
     if current.configured and current.templates == payload.templates:

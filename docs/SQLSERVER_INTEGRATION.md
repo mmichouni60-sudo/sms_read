@@ -23,3 +23,5 @@ The test waits for SQL Server to become ready. Ordinary unit-test discovery skip
 ## Remaining release gates
 
 The suite does not establish production installation compatibility, physical Android device behavior or accurate real-bank parsing. Masked SMS hints are not unique account identifiers. The suite validates explicit account association, latest-balance reconciliation, revision-checked correction/unlink, conflict reconstruction, user isolation, concurrent correction and rollback. Real-bank samples and user workflows still need verification before deployment.
+
+Migration 008 adds private bank ownership and is rerunnable. Integration tests exercise authenticated browser creation and preview, two-user catalog isolation, duplicate detection, foreign template/account/event rejection, and absence of preview transaction writes.

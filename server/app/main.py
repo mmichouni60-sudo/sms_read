@@ -7,6 +7,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse
 from cryptography.fernet import Fernet
+from .bank_catalog import bank_is_visible
 from .config import config
 from .db import connect
 from .models import BatchIn, BatchOut, ItemResult, TransactionIn
@@ -83,8 +84,7 @@ def insert_one(cursor, identity: Identity, item: TransactionIn, cipher: Fernet) 
     if cursor.fetchone() is None:
         return ItemResult(event_id=item.event_id, status="rejected", code="DEVICE_NOT_REGISTERED")
     if item.bank_code:
-        cursor.execute("SELECT 1 FROM finance.Bank WHERE BankCode=?", item.bank_code)
-        if cursor.fetchone() is None:
+        if not bank_is_visible(cursor, str(identity.user_id), item.bank_code):
             return ItemResult(event_id=item.event_id, status="rejected", code="UNKNOWN_BANK")
     parsed = item.bank_code is not None and item.direction is not None and item.amount_irr is not None
     cursor.execute("""

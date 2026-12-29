@@ -63,11 +63,11 @@ Explicitly move a previously confirmed parsed transaction to another same-bank a
 ```
 The destination field is required (null means unlink), as are the expected source and revision. Success returns the event ID, nullable account ID, status "corrected", the new assignment revision and a map of affected account IDs to balance status. The server validates ownership, same-bank eligibility and current revision and atomically rebuilds the affected balances and writes a scoped audit row. Original SMS and ingestion payload are unchanged. Moves preserve the confirmed occurrence time; unlink clears it. Stale or ineligible corrections are 409, unknown/foreign account or event is 404, revoked device is 403. No silent retries after an uncertain result: reload the transaction. Requires migration 004.
 
-## SMS template configuration (migrations 006–007, backend first)
+## SMS template configuration (migrations 006–008, backend first)
 
 All routes require the existing bearer token bound to a non-revoked device; user identity is derived from that token, not request fields. Responses use Cache-Control: no-store. These are storage/configuration APIs; Android 0.1.5 does not consume them yet.
 
-- GET /v1/sms-template-catalog: bank codes and Persian display names from the existing bank catalog.
+- GET /v1/sms-template-catalog: visible bank codes, Persian display names and is_private (shared catalog + current user's private banks).
 - GET /v1/sms-template-profile: `{"schema_version":1,"revision":0,"configured":false,"templates":[]}` for a new user. Revision zero means no remote profile has been configured; an explicitly empty configured profile is different.
 - PUT /v1/sms-template-profile: overwrite only the authenticated user's profile, with the exact `expected_revision` returned from GET. 409 on stale revision. Return the whole saved snapshot with the new revision; a no-op save returns the existing revision. Limit 50 templates.
 
@@ -99,6 +99,10 @@ Last accepted sync and pending server reconciliation count.
 
 Current errors: 401 invalid credentials, 409 already registered device, 422 validation failure, 503 temporary database failure. Device revocation and event-ID collision are per-item batch rejections. Rate limiting and request-size limits remain deployment work. Use request IDs; redact sensitive data from logs.
 
-## Browser-only template panel (migration 007)
+## Browser-only template panel (migrations 007–008)
 
 `/panel` serves the Persian editor. Browser APIs under `/panel/api/`: `POST login` (username/password), `GET session`, `POST logout`, `GET catalog`, `GET profile`, `PUT profile` (same ProfileUpdate schema). Browser-only opaque session cookie, fixed expiry, owner scope derived from SQL session, explicit HTTPS PANEL_ORIGIN and X-SMS-Panel header on POST/PUT, and X-CSRF-Token obtained from authenticated session JSON for writes/logout. Browser credentials cannot be substituted for a mobile bearer and vice versa. Both actors edit one per-user revision stream; SQL records WEB or DEVICE. No public registration. Mobile API behavior is unchanged except migration requirement.
+
+### Private banks and synthetic preview (migration 008)
+- POST /panel/api/banks: {display_name_fa}; creates an immutable bank with a generated uppercase 32-character code. Names are unique among the user's visible catalog, max 50 private banks per user. Returns 201 plus bank_code, display_name_fa, is_private. Never alters the shared catalog. A foreign code is treated as unknown on template saves, account creation and transaction ingestion.
+- POST /panel/api/preview: {template, sample_sender, sample_text}; authenticated browser and CSRF required. Tests exact normalized sender and full literal template with bounded placeholders. Returns matched=false and reason, or matched=true, direction, exact amount_irr and balance_irr decimal strings, masked account_hint, reported_date and date_confirmed=false. No database writes; no sample echo or raw SMS field. Only synthetic samples; partial date syntax checked, no exact calendar conversion. Android matching not implemented yet; no bank authenticity claim or ambiguity resolution across multiple templates.

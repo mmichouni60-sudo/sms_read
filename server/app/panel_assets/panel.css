@@ -35,3 +35,5 @@ td .quiet{min-height:31px;padding:4px 9px;margin-left:5px;font-size:13px}
 .notice:empty{display:none}.notice.error{background:#fff1ef;color:#942c24;border-color:#efb7b1}
 .notice.ok{color:#145f50;background:#e8f6ee;border-color:#b9dcc9}
 @media(max-width:620px){main{margin:18px auto;padding:0 12px 30px}.card{padding:14px}.heading{align-items:flex-start;flex-direction:column}.metrics{gap:6px}.metric{padding:9px}.metric span{font-size:12px}.metric strong{font-size:20px}.form-grid{grid-template-columns:1fr}.bar-content{padding:10px 12px}.login-card{margin-top:30px}}
+
+.preview-box{display:grid;gap:12px;padding:15px;border:1px solid #dce4e7;background:#f8fafb;border-radius:10px}.preview-box #preview-result{margin:0;white-space:pre-line}.preview-box h2{font-size:16px}

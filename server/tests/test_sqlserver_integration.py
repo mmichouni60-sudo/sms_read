@@ -59,7 +59,7 @@ class SqlServerIntegrationTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         with closing(pyodbc.connect(cls.dsn, autocommit=True)) as connection:
             cursor = connection.cursor()
-            for name in ("001_initial.sql", "002_device_credentials.sql", "003_account_confirmation.sql", "004_account_correction.sql", "005_refah_bank.sql", "006_user_sms_template_profile.sql", "007_web_panel.sql"):
+            for name in ("001_initial.sql", "002_device_credentials.sql", "003_account_confirmation.sql", "004_account_correction.sql", "005_refah_bank.sql", "006_user_sms_template_profile.sql", "007_web_panel.sql", "008_private_bank_catalog.sql"):
                 cursor.execute((root / "database/sqlserver" / name).read_text(encoding="utf-8"))
                 # Drain all results so errors in later statements cannot be missed.
                 while cursor.nextset():
@@ -161,7 +161,7 @@ class SqlServerIntegrationTests(unittest.TestCase):
             user_id, event_id)[0][0]
 
     def test_schema_has_required_banks(self):
-        self.assertEqual({row[0] for row in self.query("SELECT BankCode FROM finance.Bank")}, {
+        self.assertEqual({row[0] for row in self.query("SELECT BankCode FROM finance.Bank WHERE OwnerUserId IS NULL")}, {
             "MELLI", "MELLAT", "SADERAT", "PARSIAN", "SAMAN", "PASARGAD", "TEJARAT", "KESHAVARZI", "REFAH"
         })
 
@@ -257,6 +257,69 @@ class SqlServerIntegrationTests(unittest.TestCase):
         self.assertEqual(self.client.put(path, headers=headers,
             json={"expected_revision": 0, "templates": []}).status_code, 403)
         self.assertEqual(self.client.get("/v1/sms-template-catalog", headers=headers).status_code, 403)
+
+    def test_private_bank_scope_for_panel_catalog_templates_accounts_and_events(self):
+        a, d1, c1, _ = self.register()
+        other_user, d2, c2, _ = self.register()
+        name = "bank-" + uuid4().hex[:20]
+        password = "synthetic-web-password"
+        provision(UUID(a), name, password)
+        other_name = "bank-" + uuid4().hex[:20]
+        provision(UUID(other_user), other_name, password)
+        origin = "https://panel.test"
+        headers = {"Origin": origin, "X-SMS-Panel": "1"}
+        h1, h2 = self.headers(d1, c1), self.headers(d2, c2)
+        with patch.dict(os.environ, {"PANEL_ORIGIN": origin}), TestClient(app, base_url=origin) as web:
+            auth = web.post("/panel/api/login", json={"username": name, "password": password}, headers=headers)
+            self.assertEqual(auth.status_code, 200)
+            csrf = {**headers, "X-CSRF-Token": auth.json()["csrf_token"]}
+            body = {"display_name_fa": "بانک نمونه اختصاصی"}
+            self.assertEqual(web.post("/panel/api/banks", json=body, headers=headers).status_code, 403)
+            created = web.post("/panel/api/banks", json=body, headers=csrf)
+            self.assertEqual(created.status_code, 201)
+            code = created.json()["bank_code"]
+            self.assertRegex(code, r"^CUSTOM[A-Z]{26}$")
+            self.assertEqual(web.post("/panel/api/banks", json=body, headers=csrf).status_code, 409)
+            self.assertIn(code, {bank["bank_code"] for bank in web.get("/panel/api/catalog").json()["banks"]})
+            self.assertIn(code, {bank["bank_code"] for bank in self.client.get("/v1/sms-template-catalog", headers=h1).json()["banks"]})
+            self.assertNotIn(code, {bank["bank_code"] for bank in self.client.get("/v1/sms-template-catalog", headers=h2).json()["banks"]})
+            template = self.template(bank_code=code)
+            sample = {"template": template, "sample_sender": "TEST.BANK",
+                "sample_text": "حساب12345678\nبرداشت2,135,000\nمانده50,812,400\n09/27-10:51"}
+            before = self.query("SELECT COUNT(*) FROM finance.SmsTransaction WHERE UserId=?", a)[0][0]
+            self.assertEqual(web.post("/panel/api/preview", json=sample, headers=headers).status_code, 403)
+            tested = web.post("/panel/api/preview", json=sample, headers=csrf)
+            self.assertEqual(tested.status_code, 200)
+            self.assertTrue(tested.json()["matched"])
+            self.assertEqual(tested.json()["amount_irr"], "2135000")
+            self.assertNotIn("12345678", tested.text)
+            self.assertEqual(self.query("SELECT COUNT(*) FROM finance.SmsTransaction WHERE UserId=?", a)[0][0], before)
+            self.assertEqual(web.get("/panel/api/profile").json()["revision"], 0)
+            with TestClient(app, base_url=origin) as other:
+                login = other.post("/panel/api/login", json={"username":other_name,"password":password},headers=headers)
+                self.assertEqual(login.status_code,200)
+                other_csrf = {**headers,"X-CSRF-Token":login.json()["csrf_token"]}
+                self.assertEqual(other.post("/panel/api/preview",json=sample,headers=other_csrf).status_code,422)
+                other_created = other.post("/panel/api/banks",json=body,headers=other_csrf)
+                self.assertEqual(other_created.status_code,201)
+                self.assertNotEqual(other_created.json()["bank_code"],code)
+                self.assertNotIn(code,{bank["bank_code"] for bank in other.get("/panel/api/catalog").json()["banks"]})
+            update = {"expected_revision":0, "templates":[template]}
+            self.assertEqual(self.client.put("/v1/sms-template-profile", headers=h2, json=update).status_code, 422)
+            self.assertEqual(web.put("/panel/api/profile", json=update, headers=csrf).status_code, 200)
+            unauthorized_account = self.client.post("/v1/accounts", headers=h2,
+                json={"account_id":str(uuid4()),"bank_code":code,"label":"نمونه"})
+            self.assertEqual(unauthorized_account.status_code, 422)
+            own = self.create_account(d1,c1,bank=code)
+            self.assertIsNotNone(own)
+            event = self.event(bank_code=code)
+            foreign_event = self.send(d2,c2,event).json()["results"][0]
+            self.assertEqual(foreign_event["status"],"rejected")
+            self.assertEqual(foreign_event["code"],"UNKNOWN_BANK")
+            self.assertEqual(self.send(d1,c1,event).json()["results"][0]["status"],"accepted")
+        root = Path(__file__).resolve().parents[2]
+        self.execute((root / "database/sqlserver/008_private_bank_catalog.sql").read_text(encoding="utf-8"))
+        self.assertEqual(self.query("SELECT COUNT(*) FROM finance.Bank WHERE BankCode=? AND OwnerUserId=?",code,a)[0][0],1)
 
     def test_web_panel_profile_isolation_csrf_and_mobile_interop(self):
         user_a, device, creds, _ = self.register()
