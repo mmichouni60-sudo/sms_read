@@ -93,6 +93,36 @@ class SqlServerIntegrationTests(unittest.TestCase):
             cursor.execute(f"ALTER DATABASE [{cls.db_name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE")
             cursor.execute(f"DROP DATABASE [{cls.db_name}]")
 
+
+    def test_windows_installer_creates_isolated_database_and_restricted_login(self):
+        from server.instance_setup import create_database, verify_runtime, dsn
+        name = "sms_read_setup_" + uuid4().hex
+        login = "sms_read_app_" + secrets.token_hex(8)
+        password = "Aa1!" + secrets.token_urlsafe(36)
+        runtime = dsn("127.0.0.1,14339", name, username=login, password=password, local_trust=True)
+        try:
+            create_database(self.admin_dsn, name, login, password)
+            verify_runtime(runtime, name)
+            with closing(pyodbc.connect(runtime, autocommit=True)) as conn:
+                user = str(uuid4())
+                conn.cursor().execute("INSERT INTO finance.AppUser(UserId) VALUES (?)", user)
+                self.assertEqual(str(conn.cursor().execute("SELECT UserId FROM finance.AppUser").fetchone()[0]).lower(), user)
+                with self.assertRaises(pyodbc.Error):
+                    conn.cursor().execute("CREATE TABLE dbo.Forbidden (id int)")
+            with self.assertRaises(ValueError):
+                create_database(self.admin_dsn, name, login, password)
+            with closing(pyodbc.connect(runtime, autocommit=True)) as conn:
+                self.assertEqual(conn.cursor().execute("SELECT COUNT(*) FROM finance.AppUser").fetchone()[0], 1)
+        finally:
+            # Generated CI-only names; cleanup never accepts a user database.
+            with closing(pyodbc.connect(self.admin_dsn, autocommit=True)) as conn:
+                cur = conn.cursor()
+                if cur.execute("SELECT DB_ID(?)", name).fetchone()[0] is not None:
+                    cur.execute(f"ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE")
+                    cur.execute(f"DROP DATABASE [{name}]")
+                if cur.execute("SELECT SUSER_ID(?)", login).fetchone()[0] is not None:
+                    cur.execute(f"DROP LOGIN [{login}]")
+
     def setUp(self):
         self.client = TestClient(app)
         self.addCleanup(self.client.close)

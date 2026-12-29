@@ -13,6 +13,7 @@ Offline-first Android personal finance tracker for Iranian bank SMS.
 - [API contract](docs/API.md)
 - [SQL Server schema](database/sqlserver/001_initial.sql)
 - [Server development setup](server/README.md)
+- [Windows server installer and optional network access (Persian)](docs/WINDOWS_SERVER_SETUP.fa.md)
 - [Bank parser validation](docs/BANK_PARSER_VALIDATION.md)
 - [Android APK download and physical-device checklist (Persian)](docs/ANDROID_TEST_GUIDE.fa.md)
 - [Android Release signing setup (Persian)](docs/ANDROID_SIGNING.fa.md)

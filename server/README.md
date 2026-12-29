@@ -1,5 +1,8 @@
 # FastAPI server — development prototype
 
+## Guided fresh Windows deployment
+Use [the Persian Windows setup guide](../docs/WINDOWS_SERVER_SETUP.fa.md) for a dedicated fresh development database, restricted runtime SQL login, private instance configuration and explicit local/LAN/HTTPS-gateway modes. Existing installations are not adopted or migrated by this tool. Database setup requires SQL authentication already enabled; the script never changes SQL Server authentication mode or firewall rules.
+
 ## Setup
 1. Create a dedicated SQL Server development database, review and run `database/sqlserver/001_initial.sql` followed by `database/sqlserver/002_device_credentials.sql` then `database/sqlserver/003_account_confirmation.sql` then `database/sqlserver/004_account_correction.sql` then `database/sqlserver/005_refah_bank.sql`, then `database/sqlserver/006_user_sms_template_profile.sql`, then `database/sqlserver/007_web_panel.sql`, then `database/sqlserver/008_private_bank_catalog.sql`.
 2. Install Microsoft ODBC Driver 18, Python 3.11+ and `pip install -r server/requirements.txt`.

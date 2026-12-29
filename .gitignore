@@ -9,3 +9,8 @@ local.properties
 .gradle/
 **/build/
 __pycache__/
+
+# Local setup environment and instance secrets
+.venv-sms-read/
+instance.json
+.instance-*
