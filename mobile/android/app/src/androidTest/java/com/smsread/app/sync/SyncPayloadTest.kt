@@ -2,6 +2,8 @@ package com.smsread.app.sync
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.smsread.app.data.SmsEvent
+import com.smsread.app.sms.ManagedTemplateVersion
+import java.util.UUID
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -53,6 +55,18 @@ class SyncPayloadTest {
         assertTrue(payload.isNull("occurred_at_utc"))
         assertEquals("RECEIVED", payload.getString("timestamp_source"))
         assertEquals(payload.toString(), SyncPayload.transaction(updated.copy(attemptCount = 99)).toString())
+    }
+
+    @Test fun managedPayloadPreservesTemplateVersionAndNeverConfirmsTime() {
+        val version = ManagedTemplateVersion.forTemplate(123, UUID.randomUUID().toString())
+        val updated = event.copy(bankCode = "CUSTOM" + "A".repeat(26), parserVersion=version, dateText="09/27 10:51")
+        val payload = SyncPayload.transaction(updated)
+        assertEquals(updated.bankCode,payload.getString("bank_code"))
+        assertEquals(version,payload.getString("parser_version"))
+        assertEquals("09/27 10:51",payload.getString("occurred_at_jalali"))
+        assertTrue(payload.isNull("occurred_at_utc"))
+        assertEquals("RECEIVED",payload.getString("timestamp_source"))
+        assertEquals(payload.toString(), SyncPayload.transaction(updated.copy(attemptCount=12)).toString())
     }
 
     @Test fun reportedDateValidationPreservesDateOnlyAndRejectsFutureAndNonLeap() {

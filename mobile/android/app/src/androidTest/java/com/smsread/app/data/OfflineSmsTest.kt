@@ -4,6 +4,10 @@ import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.smsread.app.OfflineSmsPresentation
+import com.smsread.app.BankDisplay
+import com.smsread.app.sms.*
+import com.smsread.app.sync.*
+import java.security.KeyStore
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
@@ -144,6 +148,48 @@ class OfflineSmsTest {
         assertTrue(OfflineSmsPresentation.preview("", "پیام عادی", now).contains("شناسایی نشد"))
         assertEquals(LocalSmsStats(0, 0, 0, 0, 0), dao.observeLocalStats().first())
         assertTrue(dao.pending().isEmpty())
+    }
+
+    @Test fun managedOfflineCaptureAndPreviewPreservePendingPayloadAcrossProfileChanges() = runBlocking {
+        val prefs = "managed_capture_ci_" + UUID.randomUUID().toString()
+        val alias = prefs + "_key"
+        val cache = TemplateProfileStore(context, prefs, alias)
+        val credentials = SyncCredentials("https://example.invalid", UUID.randomUUID().toString(), "synthetic-token")
+        val bank = CatalogBank("CUSTOM" + "C".repeat(26), "بانک ساختگی", true)
+        val template = ManagedSmsTemplate(UUID.randomUUID().toString(), bank.code, "TEST.BANK",
+            "DEPOSIT", "TOMAN", "واریز{amount}\nمانده{balance}\nحساب{account}", null, true)
+        val profile = TemplateSettings(TemplateProfile(1, true, listOf(template)), listOf(bank))
+        try {
+            cache.save(credentials, profile, 100L)
+            val mode = SmsRecognition.modeFor(true,cache.read(credentials))
+            val body = "واریز۱۲۳,۴۰۰\nمانده۵۶۷,۸۰۰\nحساب12345678"
+            val at = Instant.parse("2026-12-18T12:00:00Z")
+            val shown = OfflineSmsPresentation.preview("TEST.BANK",body,at,mode=mode)
+            assertTrue(shown.contains("بانک ساختگی"))
+            assertTrue(shown.contains("****5678"))
+            assertEquals(0L,dao.observeLocalStats().first().total)
+            val recognized = requireNotNull(SmsRecognition.event("TEST.BANK",body,at.toEpochMilli(),mode,emptyMap()))
+            assertEquals(1234000L,recognized.amountIrr)
+            assertEquals(5678000L,recognized.balanceIrr)
+            dao.insert(recognized)
+            val payload = SyncPayload.transaction(recognized).toString()
+            cache.save(credentials,TemplateSettings(TemplateProfile(2,true,emptyList()),listOf(bank)),200L)
+            val disabled = SmsRecognition.modeFor(true,cache.read(credentials))
+            assertNull(SmsRecognition.event("TEST.BANK",body,at.toEpochMilli(),disabled,emptyMap()))
+            assertNull(SmsRecognition.event("TEST.BANK",body,at.toEpochMilli(),
+                SmsRecognition.modeFor(true,TemplateCacheRead.Invalid),emptyMap()))
+            assertEquals(listOf(recognized),dao.pending())
+            assertEquals(payload,SyncPayload.transaction(dao.pending().single().copy(attemptCount=5)).toString())
+            assertEquals(listOf(bank.code),dao.observeLocalBankCodes().first())
+            val row = dao.observeLocalPage(null,null,25,bank.code,"DEPOSIT").first().single()
+            assertTrue(OfflineSmsPresentation.row(row,BankDisplay.names(listOf(bank))).contains("بانک ساختگی"))
+            assertTrue(BankDisplay.filters(BankDisplay.names(listOf(bank))).any { it.first == bank.code && it.second == bank.displayName })
+            assertTrue(BankDisplay.filters(BankDisplay.builtIn,listOf(bank.code)).any { it.first == bank.code })
+        } finally {
+            context.getSharedPreferences(prefs, android.content.Context.MODE_PRIVATE).edit().clear().commit()
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(alias) }
+        }
+        Unit
     }
 
     @Test fun presentationNeverShowsFullAccountHintOrClaimsBankVerification() {

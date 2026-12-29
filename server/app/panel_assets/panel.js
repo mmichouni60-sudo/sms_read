@@ -160,7 +160,7 @@ $("preview").addEventListener("click", async () => {
     const p = $("preview-result"); p.hidden = false;
     const reasons = {SENDER_MISMATCH:"فرستنده مطابق قالب نیست.", TEXT_MISMATCH:"متن کامل با قالب تطبیق ندارد.",
       INVALID_AMOUNT:"مبلغ یا مانده نامعتبر است.", INVALID_DATE:"اجزای تاریخ یا ساعت نامعتبر است.",
-      INVALID_ACCOUNT:"نشانه حساب نامعتبر است.", AUTHENTICATION_MESSAGE:"پیام احراز هویت پذیرفته نمی‌شود."};
+      INVALID_ACCOUNT:"نشانه حساب نامعتبر است.", AUTHENTICATION_MESSAGE:"پیام احراز هویت پذیرفته نمی‌شود.", AMBIGUOUS_TEMPLATE:"مرز فیلدهای قالب مبهم است.", UNSAFE_MESSAGE:"پیام ناموفق یا غیرقابل اعتماد پذیرفته نمی‌شود."};
     p.className = "notice " + (result.matched ? "ok" : "error");
     if (result.matched) {
       p.textContent = ["تطبیق اولیه موفق (بدون ذخیره)", result.direction === "DEPOSIT" ? "واریز" : "برداشت",

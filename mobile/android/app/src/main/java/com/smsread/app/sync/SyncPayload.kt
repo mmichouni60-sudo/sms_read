@@ -1,6 +1,7 @@
 package com.smsread.app.sync
 
 import com.smsread.app.data.SmsEvent
+import com.smsread.app.sms.ManagedTemplateVersion
 import org.json.JSONObject
 import java.time.Instant
 
@@ -13,7 +14,8 @@ internal object SyncPayload {
         val reportedDate = when (event.parserVersion) {
             "1" -> null // Exact legacy payload, including null date even if locally extracted.
             "prototype-2", "bank-template-1" -> event.dateText
-            else -> error("Unsupported parser version")
+            else -> if (ManagedTemplateVersion.valid(event.parserVersion)) event.dateText
+                else error("Unsupported parser version")
         }
         return JSONObject().apply {
             put("event_id", event.eventId)

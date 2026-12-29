@@ -14,9 +14,7 @@ import java.util.UUID
 /** Server-backed, explicit user review. No automatic association from masked hints. */
 class AccountsPanel(private val activity: Activity, private val scope: CoroutineScope) {
     private val session = AuthenticatedSession(activity.applicationContext)
-    private val banks = linkedMapOf("MELLI" to "ملی", "MELLAT" to "ملت", "SADERAT" to "صادرات",
-        "PARSIAN" to "پارسیان", "SAMAN" to "سامان", "PASARGAD" to "پاسارگاد",
-        "TEJARAT" to "تجارت", "KESHAVARZI" to "کشاورزی", "REFAH" to "رفاه")
+    private var banks: Map<String,String> = BankDisplay.builtIn
     val view = column().apply { visibility = View.GONE }
     private val status = TextView(activity)
     private val accountRows = column()
@@ -57,6 +55,14 @@ class AccountsPanel(private val activity: Activity, private val scope: Coroutine
 
     fun show() { view.visibility = View.VISIBLE }
 
+    internal fun updateCatalog(catalog: List<CatalogBank>) {
+        val updated = BankDisplay.names(catalog)
+        if (updated == banks) return
+        banks = updated
+        if (accounts.items.isNotEmpty()) renderAccounts()
+        if (transactions.items.isNotEmpty()) renderTransactions()
+    }
+
     private fun column() = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -65,7 +71,7 @@ class AccountsPanel(private val activity: Activity, private val scope: Coroutine
         text = label
         setOnClickListener { if (!busy) onClick() }
     }
-    private fun bank(code: String?) = if (code == null) "نامشخص" else banks[code] ?: code
+    private fun bank(code: String?) = BankDisplay.name(code, banks)
     private fun date(value: String?) = PersianTransactionTime.format(value) ?: "نامشخص"
     private fun money(amount: Long?) = amount?.let { numberFormat.format(it) + " ریال" } ?: "نامشخص"
     private fun accountName(a: AccountSummary) =
@@ -107,6 +113,10 @@ class AccountsPanel(private val activity: Activity, private val scope: Coroutine
 
     private suspend fun loadAccounts(cursor: UUID?) {
         accounts = session.request { AccountApiClient(it).accounts(cursor) }
+        renderAccounts()
+    }
+
+    private fun renderAccounts() {
         accountRows.removeAllViews()
         if (accounts.items.isEmpty()) accountRows.addView(TextView(activity).apply { text = "حسابی یافت نشد" })
         accounts.items.forEach { item ->
@@ -120,6 +130,10 @@ class AccountsPanel(private val activity: Activity, private val scope: Coroutine
     private suspend fun loadTransactions(cursor: UUID?) {
         val unassigned = filter.isChecked
         transactions = session.request { AccountApiClient(it).transactions(cursor, unassigned) }
+        renderTransactions()
+    }
+
+    private fun renderTransactions() {
         transactionRows.removeAllViews()
         if (transactions.items.isEmpty()) transactionRows.addView(TextView(activity).apply { text = "تراکنشی یافت نشد" })
         transactions.items.forEach { item ->
@@ -155,9 +169,10 @@ class AccountsPanel(private val activity: Activity, private val scope: Coroutine
     }
 
     private fun createDialog() {
+        val choices = banks.entries.toList()
         val box = column()
         val spinner = Spinner(activity).apply {
-            adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_dropdown_item, banks.values.toList())
+            adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_dropdown_item, choices.map { it.value })
         }
         val label = EditText(activity).apply {
             hint = "عنوان دلخواه (بدون شماره کامل حساب)"
@@ -174,7 +189,7 @@ class AccountsPanel(private val activity: Activity, private val scope: Coroutine
                     label.error = "عنوان باید بین ۱ تا ۳۲ نویسه باشد"
                     return@setOnClickListener
                 }
-                val code = banks.keys.elementAt(spinner.selectedItemPosition)
+                val code = choices.getOrNull(spinner.selectedItemPosition)?.key ?: return@setOnClickListener
                 val id = pendingCreate?.takeIf { it.first == code && it.second == value }?.third ?: UUID.randomUUID()
                 pendingCreate = Triple(code, value, id)
                 dialog.dismiss()

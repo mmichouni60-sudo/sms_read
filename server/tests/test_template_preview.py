@@ -67,6 +67,14 @@ class TemplatePreviewTests(unittest.TestCase):
         self.assertFalse(preview(self.payload(text="برداشت10 ر\nمانده50",
             pattern=pattern,date_layout=None))["matched"])
 
+    def test_ambiguous_split_and_failed_transaction(self):
+        p = self.payload(text="واریز10203\nمانده", pattern="واریز{amount}0{balance}\nمانده",
+                         direction="DEPOSIT", date_layout=None)
+        self.assertEqual(preview(p), {"matched": False, "reason": "AMBIGUOUS_TEMPLATE"})
+        p = self.payload(text="واریز ناموفق10\nمانده99", pattern="واریز ناموفق{amount}\nمانده{balance}",
+                         direction="DEPOSIT", date_layout=None)
+        self.assertEqual(preview(p), {"matched": False, "reason": "UNSAFE_MESSAGE"})
+
     def test_private_bank_names(self):
         self.assertEqual(PrivateBankCreate(display_name_fa="  بانك   نمونه ").display_name_fa, "بانک نمونه")
         for name in ("<script>", "12345", "بانک 12345678", "A", "A" * 81):

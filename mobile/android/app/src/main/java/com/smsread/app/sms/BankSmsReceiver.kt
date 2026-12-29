@@ -6,15 +6,11 @@ import android.content.Intent
 import android.provider.Telephony
 import android.util.Log
 import com.smsread.app.data.SmsDatabase
-import com.smsread.app.data.SmsEvent
 import com.smsread.app.sync.SyncWorker
-import com.smsread.app.sync.PersianTransactionTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import java.util.UUID
-import java.time.Instant
 
 /**
  * Persist a recognized candidate in encrypted storage before queuing network work.
@@ -31,36 +27,23 @@ class BankSmsReceiver : BroadcastReceiver() {
         // Android normally supplies the segments of one message in this intent.
         // Reject mixed senders instead of concatenating unrelated content.
         val raw = messages.joinToString("") { it?.messageBody.orEmpty() }
-        val parsed = BankSmsParser.parse(sender, raw, TemplateUnitSettings(context).read()) ?: return
-        val reportedDate = if (parsed.parserVersion == BankTemplateParser.VERSION) parsed.dateText
-            else PersianTransactionTime.validatedReportedDate(parsed.dateText, Instant.ofEpochMilli(receivedAt))
         val pending = goAsync()
         val appContext = context.applicationContext
         Thread {
             try {
-                runBlocking {
+                val stored = runBlocking {
                     withTimeout(8000L) {
                         withContext(Dispatchers.IO) {
-                            SmsDatabase.get(appContext).events().insert(
-                                SmsEvent(
-                                    eventId = UUID.randomUUID().toString(),
-                                    sender = sender,
-                                    rawText = raw,
-                                    receivedAtMillis = receivedAt,
-                                    bankCode = parsed.bank.name,
-                                    direction = parsed.direction.name,
-                                    amountIrr = parsed.amountIrr,
-                                    balanceIrr = parsed.balanceIrr,
-                                    accountHint = parsed.accountHint,
-                                    dateText = reportedDate,
-                                    parseStatus = "PARSED",
-                                    parserVersion = parsed.parserVersion
-                                )
-                            )
+                            val mode = SmsRecognition.mode(appContext)
+                            val event = SmsRecognition.event(sender, raw, receivedAt, mode,
+                                if (mode == RecognitionMode.Legacy) TemplateUnitSettings(appContext).read() else emptyMap())
+                                ?: return@withContext false
+                            SmsDatabase.get(appContext).events().insert(event)
+                            true
                         }
                     }
                 }
-                SyncWorker.enqueue(appContext)
+                if (stored) SyncWorker.enqueue(appContext)
             } catch (e: Exception) {
                 Log.e("BankSmsReceiver", "Local persistence failed; event may require recovery")
             } finally {

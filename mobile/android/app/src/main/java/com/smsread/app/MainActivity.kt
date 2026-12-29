@@ -54,7 +54,10 @@ class MainActivity : Activity() {
         layout.addView(localSms.view)
         layout.addView(TextView(this).apply { text = "اتصال به سرور (اختیاری برای آزمایش آفلاین)"; textSize = 20f })
         listOf(status, endpoint, token, consent, register).forEach { layout.addView(it) }
-        templateProfile = TemplateProfilePanel(this, scope)
+        templateProfile = TemplateProfilePanel(this, scope) { catalog, modeStatus ->
+            localSms.updateCatalog(catalog, modeStatus)
+            accounts.updateCatalog(catalog)
+        }
         layout.addView(templateProfile.view)
         val storageStatus = TextView(this)
         val retireLegacy = Button(this).apply {

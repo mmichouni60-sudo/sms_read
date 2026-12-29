@@ -65,24 +65,66 @@ def preview(payload: PreviewRequest):
     if normalized(payload.sample_sender) != normalized(t.sender):
         return rejected("SENDER_MISMATCH")
     sample = normalize_message(payload.sample_text)
-    if any(w in sample for w in ("رمز", "کد تایید", "کد تأیید", "کد یکبار", "otp", "password", "verification code", "cvv")):
+    safety_text = " ".join(sample.replace("\u200c", " ").split())
+    if any(w in safety_text for w in ("رمز", "کد تایید", "کد تأیید", "کد یکبار", "کد یک بار",
+                                      "کدیکبار", "otp", "password", "verification code", "cvv")):
         return rejected("AUTHENTICATION_MESSAGE")
+    if any(w in safety_text for w in ("ناموفق", "نامعتبر", "لغو", "مسدود", "انجام نشد", "موفق نشد",
+                                      "https://", "http://", "www.")):
+        return rejected("UNSAFE_MESSAGE")
     pattern = t.pattern
     fields = {"amount": NUMBER, "balance": NUMBER, "account": ACCOUNT}
     if t.date_layout:
         fields["date"] = DATES[t.date_layout]
-    # Only the four fixed placeholder grammars are interpolated; literal text is escaped.
-    parts = []
+    # Enumerate at most two complete splits using bounded fixed field grammars.
+    # A greedy regex would accept an ambiguous amount/balance split.
+    limits = {"amount": 27, "balance": 27, "account": 32, "date": 20}
+    literals = []
+    names = []
     pos = 0
     for m in TOKEN.finditer(pattern):
-        parts.append(re.escape(normalize_fragment(pattern[pos:m.start()])))
-        parts.append("(?P<" + m[1] + ">" + fields[m[1]] + ")")
+        literals.append(normalize_fragment(pattern[pos:m.start()]))
+        names.append(m[1])
         pos = m.end()
-    parts.append(re.escape(normalize_fragment(pattern[pos:])))
-    match = re.fullmatch("".join(parts), sample)
-    if not match:
+    literals.append(normalize_fragment(pattern[pos:]))
+    if not sample.startswith(literals[0]):
         return rejected("TEXT_MISMATCH")
-    values = match.groupdict()
+    matches = []
+    budget = 10000
+
+    def visit(i, at, values):
+        nonlocal budget
+        if len(matches) > 1:
+            return
+        if i == len(names):
+            if at == len(sample):
+                matches.append(values)
+            return
+        name = names[i]
+        following = literals[i+1]
+        for end in range(at+1, min(len(sample), at+limits[name])+1):
+            budget -= 1
+            if budget < 0:
+                raise RuntimeError("Matching budget exceeded")
+            if i == len(names)-1 and end+len(following) != len(sample):
+                continue
+            if not sample.startswith(following, end):
+                continue
+            value = sample[at:end]
+            if re.fullmatch(fields[name], value):
+                visit(i+1, end+len(following), {**values, name: value})
+            if len(matches) > 1:
+                return
+
+    try:
+        visit(0, len(literals[0]), {})
+    except RuntimeError:
+        return rejected("AMBIGUOUS_TEMPLATE")
+    if not matches:
+        return rejected("TEXT_MISMATCH")
+    if len(matches) != 1:
+        return rejected("AMBIGUOUS_TEMPLATE")
+    values = matches[0]
     try:
         amount = amount_in_rial(values["amount"], t.unit)
         balance = amount_in_rial(values["balance"], t.unit)

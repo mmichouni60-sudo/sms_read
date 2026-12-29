@@ -74,6 +74,9 @@ interface SmsEventDao {
             AND (:direction IS NULL OR direction = :direction)""")
     fun observeLocalFilteredCount(bankCode: String?, direction: String?): kotlinx.coroutines.flow.Flow<Long>
 
+    @Query("SELECT DISTINCT bankCode FROM sms_events WHERE bankCode IS NOT NULL ORDER BY bankCode")
+    fun observeLocalBankCodes(): kotlinx.coroutines.flow.Flow<List<String>>
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(event: SmsEvent)
 

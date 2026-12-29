@@ -14,8 +14,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
 
-/** Configuration-only status screen. No SMS parsing or transaction mutation in this increment. */
-internal class TemplateProfilePanel(private val activity: Activity, private val scope: CoroutineScope) {
+/** Status and scoped catalog for the live template engine. */
+internal class TemplateProfilePanel(private val activity: Activity, private val scope: CoroutineScope,
+                                    private val onCatalog: (List<CatalogBank>, String) -> Unit = { _, _ -> }) {
     private val cache = TemplateProfileStore(activity)
     private val credentials = SyncCredentialStore(activity)
     private val status = TextView(activity)
@@ -33,7 +34,7 @@ internal class TemplateProfilePanel(private val activity: Activity, private val 
         addView(refresh)
         addView(result)
         addView(TextView(activity).apply {
-            text = "این بخش فقط تنظیمات را دریافت و رمزگذاری می‌کند؛ پردازش پیامک در این نسخه هنوز با روش قبلی انجام می‌شود."
+            text = "در حالت پروفایل اختصاصی فقط قالب‌های فعال آخرین نسخه معتبر استفاده می‌شوند. در صورت نبود تنظیمات معتبر برای دستگاه ثبت‌شده، ابتدا تنظیمات را دریافت کنید."
         })
     }
 
@@ -79,29 +80,32 @@ internal class TemplateProfilePanel(private val activity: Activity, private val 
     fun updateStatus() {
         statusJob?.cancel()
         statusJob = scope.launch {
-            val (registered, message) = withContext(Dispatchers.IO) {
+            val (registered, message, catalog) = withContext(Dispatchers.IO) {
                 try {
                     val current = credentials.load()
-                    if (current == null) false to "دستگاه ثبت نشده؛ تنظیمات روی سرور دریافت نمی‌شود"
-                    else true to when (val state = cache.read(current)) {
-                        TemplateCacheRead.Missing, TemplateCacheRead.Foreign -> "تنظیماتی برای این دستگاه دریافت نشده"
-                        TemplateCacheRead.Invalid -> "تنظیمات محلی قابل اعتبارسنجی نیست؛ از سرور دوباره دریافت کنید"
+                    if (current == null) Triple(false, "دستگاه ثبت نشده؛ موتور قبلی آفلاین فعال است", emptyList<CatalogBank>())
+                    else when (val state = cache.read(current)) {
+                        TemplateCacheRead.Missing, TemplateCacheRead.Foreign -> Triple(true, "تنظیماتی برای این دستگاه دریافت نشده؛ ثبت پیامک تا دریافت معتبر متوقف است", emptyList<CatalogBank>())
+                        TemplateCacheRead.Invalid -> Triple(true, "تنظیمات محلی معتبر نیست؛ ثبت پیامک متوقف است. دوباره دریافت کنید", emptyList<CatalogBank>())
                         is TemplateCacheRead.Available -> {
                             val profile = state.value.settings.profile
                             val time = PersianTransactionTime.format(Instant.ofEpochMilli(state.value.fetchedAtMillis).toString())
                                 ?: "نامشخص"
                             val activeBanks = profile.templates.filter { it.enabled }.map { it.bankCode }.toSet().size
-                            val mode = if (profile.configured) "پروفایل اختصاصی" else "پروفایل هنوز تنظیم نشده"
-                            "$mode\nنسخه: ${profile.revision} | قالب فعال: ${profile.activeCount} | بانک فعال: $activeBanks\n" +
-                                "آخرین دریافت (ایران): $time"
+                            val mode = if (!profile.configured) "پروفایل هنوز تنظیم نشده؛ موتور قبلی فعال است"
+                                else if (profile.activeCount == 0) "پروفایل اختصاصی بدون قالب فعال؛ ثبت پیامک متوقف است"
+                                else "موتور قالب‌های اختصاصی فعال است"
+                            Triple(true, "$mode\nنسخه: ${profile.revision} | قالب فعال: ${profile.activeCount} | بانک فعال: $activeBanks\n" +
+                                "آخرین دریافت (ایران): $time", state.value.settings.banks)
                         }
                     }
                 } catch (_: Exception) {
-                    false to "اطلاعات ثبت دستگاه قابل خواندن نیست"
+                    Triple(false, "اطلاعات ثبت دستگاه قابل خواندن نیست؛ ثبت پیامک متوقف است", emptyList<CatalogBank>())
                 }
             }
             enrolled = registered
             status.text = message
+            onCatalog(catalog, message.substringBefore('\n'))
             refresh.isEnabled = enrolled && !refreshing
         }
     }
