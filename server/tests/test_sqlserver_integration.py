@@ -117,10 +117,16 @@ class SqlServerIntegrationTests(unittest.TestCase):
             # Generated CI-only names; cleanup never accepts a user database.
             with closing(pyodbc.connect(self.admin_dsn, autocommit=True)) as conn:
                 cur = conn.cursor()
+                login_exists = cur.execute("SELECT SUSER_ID(?)", login).fetchone()[0] is not None
+                if login_exists:
+                    cur.execute(f"ALTER LOGIN [{login}] DISABLE")
                 if cur.execute("SELECT DB_ID(?)", name).fetchone()[0] is not None:
-                    cur.execute(f"ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE")
-                    cur.execute(f"DROP DATABASE [{name}]")
-                if cur.execute("SELECT SUSER_ID(?)", login).fetchone()[0] is not None:
+                    # Disable the disposable login and run both statements in one batch:
+                    # a pooled connection must not take the single-user slot between calls.
+                    cur.execute(f"ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{name}];")
+                    while cur.nextset():
+                        pass
+                if login_exists:
                     cur.execute(f"DROP LOGIN [{login}]")
 
     def setUp(self):
