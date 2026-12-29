@@ -17,6 +17,7 @@ import java.util.UUID
 class MainActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var localSms: LocalSmsPanel
+    private lateinit var templateProfile: TemplateProfilePanel
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
@@ -53,6 +54,8 @@ class MainActivity : Activity() {
         layout.addView(localSms.view)
         layout.addView(TextView(this).apply { text = "اتصال به سرور (اختیاری برای آزمایش آفلاین)"; textSize = 20f })
         listOf(status, endpoint, token, consent, register).forEach { layout.addView(it) }
+        templateProfile = TemplateProfilePanel(this, scope)
+        layout.addView(templateProfile.view)
         val storageStatus = TextView(this)
         val retireLegacy = Button(this).apply {
             text = "بررسی و حذف دیتابیس قدیمی"
@@ -130,6 +133,8 @@ class MainActivity : Activity() {
                 lockRegistration()
                 accounts.show()
                 SyncWorker.enqueue(applicationContext)
+                TemplateProfileWorker.enqueue(applicationContext)
+                templateProfile.updateStatus()
             }
         } catch (_: Exception) {
             status.text = "خطای خواندن اطلاعات اتصال؛ بازیابی توسط مدیر لازم است"
@@ -153,6 +158,8 @@ class MainActivity : Activity() {
                     lockRegistration()
                     accounts.show()
                     SyncWorker.enqueue(applicationContext)
+                    TemplateProfileWorker.enqueue(applicationContext)
+                    templateProfile.updateStatus()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -165,12 +172,14 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         localSms.start()
+        templateProfile.start()
     }
     override fun onResume() {
         super.onResume()
         localSms.updatePermission()
     }
     override fun onStop() {
+        templateProfile.stop()
         localSms.stop()
         super.onStop()
     }

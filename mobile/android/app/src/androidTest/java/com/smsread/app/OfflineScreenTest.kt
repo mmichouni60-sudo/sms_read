@@ -51,6 +51,8 @@ class OfflineScreenTest {
                 assertTrue(labels.contains("حذف فیلترها"))
                 assertTrue(labels.contains("اجازه دریافت پیامک"))
                 assertTrue(labels.contains("ثبت دستگاه"))
+                assertTrue(labels.contains("تنظیمات بانک‌ها از سرور"))
+                assertTrue(labels.contains("دریافت تنظیمات از سرور"))
                 assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
             }
         }
