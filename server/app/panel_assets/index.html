@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>مدیریت قالب‌های بانکی | SMS Read</title>
+  <link rel="stylesheet" href="/panel/assets/panel.css">
+  <script src="/panel/assets/panel.js" defer></script>
+</head>
+<body>
+<header class="bar">
+  <div class="bar-content">
+    <div class="brand"><span class="mark" aria-hidden="true">SR</span><strong>SMS Read</strong></div>
+    <div id="account" class="account" hidden><span id="username"></span><button type="button" id="logout" class="quiet">خروج</button></div>
+  </div>
+</header>
+<main>
+  <section id="login" class="card login-card" hidden>
+    <h1>ورود به پنل</h1>
+    <p class="muted">حساب اختصاصی خود را وارد کنید.</p>
+    <form id="login-form" method="post" action="/panel/api/login" autocomplete="on">
+      <label>نام کاربری<input name="username" id="login-name" autocomplete="username" dir="ltr" required maxlength="64"></label>
+      <label>رمز عبور<input name="password" id="login-password" type="password" autocomplete="current-password" dir="ltr" required maxlength="128"></label>
+      <button type="submit" class="primary">ورود</button>
+    </form>
+  </section>
+  <p id="notice" class="notice" role="status" aria-live="polite">در حال بررسی نشست...</p>
+  <section id="dashboard" hidden>
+    <div class="heading">
+      <div><h1>قالب‌های پیامک بانکی</h1><p class="muted">فقط بانک‌ها و قالب‌های موردنیاز خودتان را تعریف کنید.</p></div>
+      <button id="new-template" type="button" class="primary">+ قالب جدید</button>
+    </div>
+    <div class="metrics">
+      <div class="card metric"><span>بانک‌های فعال</span><strong id="bank-count">۰</strong></div>
+      <div class="card metric"><span>قالب‌های فعال</span><strong id="active-count">۰</strong></div>
+      <div class="card metric"><span>نسخه تنظیمات</span><strong id="revision">۰</strong></div>
+    </div>
+    <section class="card">
+      <h2>بانک اختصاصی</h2>
+      <p class="muted note">اگر بانک موردنظر در فهرست نیست، نام آن را یک‌بار ثبت کنید. فقط خودتان به آن دسترسی دارید.</p>
+      <form id="bank-form" method="post">
+        <label>نام بانک<input id="bank-name" minlength="2" maxlength="80" required placeholder="نام بانک یا مؤسسه"></label>
+        <div class="actions"><button type="submit" class="quiet" id="create-bank">افزودن بانک</button></div>
+      </form>
+    </section>
+    <section class="card list-card">
+      <div class="list-heading"><h2>قالب‌های من</h2><span id="draft-state" class="muted"></span></div>
+      <p id="empty" class="muted">هنوز قالبی تعریف نکرده‌اید.</p>
+      <div class="table-wrap">
+        <table id="template-table" hidden>
+          <thead><tr><th>بانک</th><th>فرستنده</th><th>نوع</th><th>واحد</th><th>فعال</th><th>عملیات</th></tr></thead>
+          <tbody id="templates"></tbody>
+        </table>
+      </div>
+      <div class="actions">
+        <button type="button" id="save" class="primary">ذخیره تنظیمات در سرور</button>
+        <button type="button" id="reload" class="quiet">بازخوانی</button>
+      </div>
+      <p class="muted note">پروفایل را تنها پس از بررسی قالب‌ها ذخیره کنید. تنظیمات موبایل در نسخه بعد به این پنل متصل می‌شود.</p>
+    </section>
+    <section id="editor" class="card" hidden>
+      <div class="list-heading"><h2 id="editor-title">قالب جدید</h2><button type="button" id="cancel" class="quiet">انصراف</button></div>
+      <form id="template-form" method="post">
+        <div class="form-grid">
+          <label>بانک<select id="bank" required></select></label>
+          <label>فرستنده دقیق بانک<input id="sender" required maxlength="64" dir="ltr" placeholder="TEST.BANK"></label>
+          <label>نوع تراکنش<select id="direction"><option value="DEPOSIT">واریز</option><option value="WITHDRAWAL">برداشت</option></select></label>
+          <label>واحد پول<select id="unit"><option value="RIAL">ریال</option><option value="TOMAN">تومان</option></select></label>
+          <label>فرمت تاریخ<select id="date-layout">
+            <option value="">بدون تاریخ</option>
+            <option value="JALALI_FULL_SPACE">سال کامل: yyyy/mm/dd hh:mm</option>
+            <option value="JALALI_FULL_DASH">سال کامل: yyyy/mm/dd-hh:mm</option>
+            <option value="JALALI_SHORT_YEAR_DASH">سال کوتاه: yy/mm/dd-hh:mm</option>
+            <option value="JALALI_MONTH_DAY_DASH">mm/dd-hh:mm</option>
+            <option value="JALALI_MONTH_DAY_UNDERSCORE">mm/dd_hh:mm</option>
+            <option value="JALALI_COMPACT_MONTH_DAY_DASH">mmdd - hh:mm</option>
+          </select></label>
+          <label class="check"><input id="enabled" type="checkbox" checked> قالب فعال باشد</label>
+        </div>
+        <label>الگوی کامل پیامک<textarea id="pattern" rows="6" maxlength="1024" minlength="12" required spellcheck="false"></textarea></label>
+        <p class="muted note">مبالغ و شماره حساب واقعی وارد نکنید. از <bdi>{amount}</bdi>، <bdi>{balance}</bdi>، <bdi>{account}</bdi> و <bdi>{date}</bdi> استفاده کنید. سرشماره را با بانک تطبیق دهید.</p>
+        <div class="preview-box">
+          <h2>آزمایش قالب بدون ذخیره</h2>
+          <p class="muted note">فقط نمونه ساختگی وارد کنید؛ متن واقعی پیامک، رمز یا شماره حساب را ارسال نکنید. نمونه برای آزمون به سرور ارسال می‌شود ولی در تراکنش‌ها ذخیره نمی‌شود.</p>
+          <label>فرستنده نمونه<input id="preview-sender" dir="ltr" maxlength="64" placeholder="TEST.BANK" autocomplete="off"></label>
+          <label>متن ساختگی پیامک<textarea id="preview-text" rows="5" maxlength="2048" spellcheck="false" autocomplete="off"></textarea></label>
+          <div class="actions"><button type="button" id="preview" class="quiet">آزمایش تطبیق</button></div>
+          <p id="preview-result" role="status" aria-live="polite" class="notice" hidden></p>
+        </div>
+        <div class="actions"><button type="button" id="example" class="quiet">نمونه آموزشی</button><button type="submit" class="primary">اعمال به پیش‌نویس</button></div>
+      </form>
+    </section>
+  </section>
+</main>
+</body>
+</html>
