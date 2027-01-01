@@ -4,8 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.kapt")
 }
 // The lower version is a test fixture built exclusively by GitHub CI.
-val currentVersionCode = 7
-val currentVersionName = "0.1.6"
+val currentVersionCode = 8
+val currentVersionName = "0.1.7"
 val upgradeFixture = providers.gradleProperty("smsReadUpgradeFixture").orNull
 require(upgradeFixture == null || (upgradeFixture == "true" &&
     providers.environmentVariable("GITHUB_ACTIONS").orNull == "true")) {

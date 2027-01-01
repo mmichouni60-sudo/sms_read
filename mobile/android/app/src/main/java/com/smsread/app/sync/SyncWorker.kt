@@ -24,7 +24,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 if (pending.isEmpty()) return Result.success()
                 val ids = pending.map { it.eventId }
                 dao.recordAttempt(ids)
-                val acks = session.request { SyncApiClient(it).send(pending) }
+                val acks = session.request { SyncApiClient(it, applicationContext).send(pending) }
                 val confirmed = AckPolicy.confirmedIds(ids.toSet(), acks)
                 val rejected = acks.filter { it.status == "rejected" }.map { it.eventId }
                 database.withTransaction {
@@ -47,18 +47,16 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         private val syncMutex = Mutex()
         fun enqueue(context: Context) {
             val request = OneTimeWorkRequestBuilder<SyncWorker>()
-                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
-                "sms-sync", ExistingWorkPolicy.KEEP, request
+                "sms-sync-v2", ExistingWorkPolicy.KEEP, request
             )
             val recovery = PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES)
-                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build()
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                "sms-sync-recovery", ExistingPeriodicWorkPolicy.KEEP, recovery
+                "sms-sync-recovery", ExistingPeriodicWorkPolicy.UPDATE, recovery
             )
         }
     }

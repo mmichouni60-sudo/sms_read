@@ -34,6 +34,15 @@ class MainActivity : Activity() {
             hint = "https://server.example"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         }
+        val fingerprint = EditText(this).apply {
+            hint = "اثر انگشت SHA-256 گواهی سرور اختصاصی (در صورت نیاز)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            isSaveEnabled = false
+        }
+        val renewCertificate = Button(this).apply {
+            text = "تغییر گواهی اختصاصی سرور"
+            visibility = View.GONE
+        }
         val token = EditText(this).apply {
             hint = "کد ثبت دستگاه"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -53,7 +62,7 @@ class MainActivity : Activity() {
         layout.addView(permission)
         layout.addView(localSms.view)
         layout.addView(TextView(this).apply { text = "اتصال به سرور (اختیاری برای آزمایش آفلاین)"; textSize = 20f })
-        listOf(status, endpoint, token, consent, register).forEach { layout.addView(it) }
+        listOf(status, endpoint, fingerprint, token, consent, register, renewCertificate).forEach { layout.addView(it) }
         templateProfile = TemplateProfilePanel(this, scope) { catalog, modeStatus ->
             localSms.updateCatalog(catalog, modeStatus)
             accounts.updateCatalog(catalog)
@@ -124,6 +133,7 @@ class MainActivity : Activity() {
         ViewCompat.requestApplyInsets(scroll)
         fun lockRegistration() {
             endpoint.isEnabled = false
+            fingerprint.isEnabled = false
             token.isEnabled = false
             consent.isEnabled = false
             register.isEnabled = false
@@ -132,6 +142,8 @@ class MainActivity : Activity() {
             val existing = store.load()
             if (existing != null) {
                 endpoint.setText(existing.endpoint)
+                fingerprint.setText(existing.tlsFingerprint.orEmpty())
+                renewCertificate.visibility = View.VISIBLE
                 status.text = "دستگاه ثبت شده است"
                 lockRegistration()
                 accounts.show()
@@ -143,6 +155,36 @@ class MainActivity : Activity() {
             status.text = "خطای خواندن اطلاعات اتصال؛ بازیابی توسط مدیر لازم است"
             lockRegistration()
         }
+        renewCertificate.setOnClickListener {
+            val field = EditText(this).apply {
+                hint = "SHA-256"
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                isSaveEnabled = false
+            }
+            val dialog = AlertDialog.Builder(this).setTitle("تغییر گواهی همین سرور")
+                .setMessage("فقط اثر انگشت جدید را از ترمینال مورد اعتماد مدیر سرور وارد کنید. ابتدا اتصال امن بررسی می‌شود؛ دستگاه، تراکنش‌ها و تنظیمات حذف نمی‌شوند.")
+                .setView(field).setNegativeButton("انصراف", null).setPositiveButton("بررسی و ذخیره") { _, _ ->
+                    val input = field.text.toString()
+                    renewCertificate.isEnabled = false
+                    scope.launch {
+                        try {
+                            val updated = AuthenticatedSession(applicationContext).renewPrivateCertificate(input)
+                            fingerprint.setText(updated.tlsFingerprint.orEmpty())
+                            status.text = "گواهی اختصاصی تأیید و ذخیره شد"
+                            SyncWorker.enqueue(applicationContext)
+                            TemplateProfileWorker.enqueue(applicationContext)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            status.text = "گواهی جدید تأیید نشد؛ تنظیم قبلی حفظ شد"
+                        } finally {
+                            renewCertificate.isEnabled = true
+                        }
+                    }
+                }.create()
+            dialog.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            dialog.show()
+        }
         register.setOnClickListener {
             if (!consent.isChecked) {
                 status.text = "ابتدا رضایت ارسال اطلاعات را تأیید کنید"
@@ -150,13 +192,16 @@ class MainActivity : Activity() {
             }
             val address = endpoint.text.toString().trim()
             val code = token.text.toString().trim()
+            val pin = fingerprint.text.toString().trim().takeIf { it.isNotEmpty() }
             register.isEnabled = false
             scope.launch {
                 try {
                     check(store.load() == null)
-                    val credentials = DeviceAuthClient().register(address, UUID.randomUUID().toString(), code)
+                    val credentials = DeviceAuthClient(applicationContext).register(address, UUID.randomUUID().toString(), code, pin)
                     withContext(NonCancellable + Dispatchers.IO) { store.save(credentials) }
                     token.text.clear()
+                    fingerprint.setText(credentials.tlsFingerprint.orEmpty())
+                    renewCertificate.visibility = View.VISIBLE
                     status.text = "ثبت دستگاه موفق بود"
                     lockRegistration()
                     accounts.show()
@@ -166,7 +211,7 @@ class MainActivity : Activity() {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    status.text = "ثبت دستگاه ناموفق؛ اتصال و کد ثبت را بررسی کنید"
+                    status.text = "ثبت دستگاه ناموفق؛ اتصال، اثر انگشت گواهی و کد ثبت را بررسی کنید"
                     register.isEnabled = true
                 }
             }

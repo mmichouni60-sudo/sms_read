@@ -5,8 +5,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.URL
+import android.content.Context
 import java.util.UUID
-import javax.net.ssl.HttpsURLConnection
 
 /** Fetch profile first: a private bank is created before a profile can reference it. */
 internal suspend fun downloadTemplateSettings(fetch: suspend (String) -> JSONObject): TemplateSettings {
@@ -16,7 +16,7 @@ internal suspend fun downloadTemplateSettings(fetch: suspend (String) -> JSONObj
 }
 
 /** Downloads only configuration. No SMS, account information or sample message is sent. */
-internal class TemplateProfileApiClient(private val credentials: SyncCredentials) {
+internal class TemplateProfileApiClient(private val credentials: SyncCredentials, private val context: Context? = null) {
     suspend fun download(): TemplateSettings = withContext(Dispatchers.IO) {
         downloadTemplateSettings { path -> get(path) }
     }
@@ -27,7 +27,7 @@ internal class TemplateProfileApiClient(private val credentials: SyncCredentials
             base.userInfo == null && base.query == null && base.ref == null)
         UUID.fromString(credentials.deviceId)
         require(credentials.accessToken.isNotBlank())
-        val connection = URL(base.toString() + path).openConnection() as HttpsURLConnection
+        val connection = TlsTransport.open(URL(base.toString() + path), credentials.tlsFingerprint, context)
         try {
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 15000

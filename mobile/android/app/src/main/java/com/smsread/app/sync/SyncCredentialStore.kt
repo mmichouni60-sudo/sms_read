@@ -29,6 +29,7 @@ class SyncCredentialStore(context: Context) {
         cipher.init(Cipher.ENCRYPT_MODE, key(true))
         val json = JSONObject().put("endpoint", value.endpoint).put("deviceId", value.deviceId)
             .put("accessToken", value.accessToken).put("refreshToken", value.refreshToken ?: JSONObject.NULL)
+            .put("tlsFingerprint", value.tlsFingerprint?.let { TlsTransport.fingerprint(it) } ?: JSONObject.NULL)
         val encrypted = cipher.doFinal(json.toString().toByteArray(Charsets.UTF_8))
         check(prefs.edit().putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
             .putString("payload", Base64.encodeToString(encrypted, Base64.NO_WRAP)).commit())
@@ -40,7 +41,8 @@ class SyncCredentialStore(context: Context) {
         cipher.init(Cipher.DECRYPT_MODE, key(false), GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)))
         val json = JSONObject(String(cipher.doFinal(Base64.decode(payload, Base64.NO_WRAP)), Charsets.UTF_8))
         return SyncCredentials(json.getString("endpoint"), json.getString("deviceId"), json.getString("accessToken"),
-            if (json.isNull("refreshToken")) null else json.getString("refreshToken"))
+            if (json.isNull("refreshToken")) null else json.getString("refreshToken"),
+            if (json.isNull("tlsFingerprint")) null else TlsTransport.fingerprint(json.getString("tlsFingerprint")))
     }
     fun clear() { check(prefs.edit().clear().commit()) }
     companion object

@@ -58,3 +58,24 @@ class InstanceSetupTests(unittest.TestCase):
             changed = dict(original, network=network_settings("external", origin="https://sms.example.invalid"))
             write_instance(path, changed, replace=True)
             self.assertEqual(json.loads(path.read_text()), changed)
+
+    def test_private_tls_cli_keeps_existing_instance_unchanged_except_network(self):
+        from server.instance_setup import keys, main, load_instance
+        from uuid import uuid4
+        from io import StringIO
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "instance.json"
+            instance = dict(db_name="SMS_Read_Dev", sql_dsn="synthetic", user_id=str(uuid4()),
+                            network=network_settings(), **keys())
+            write_instance(path, instance)
+            args = ["instance_setup", "--config", str(path), "private-tls", "--listen", "192.168.1.10"]
+            with patch("sys.argv", args), patch("sys.stdout", new_callable=StringIO) as out:
+                main()
+                self.assertIn("SHA-256 (Android): ", out.getvalue())
+            new = load_instance(path)
+            self.assertEqual(new["network"]["origin"], "https://192.168.1.10:8443")
+            self.assertEqual({k: v for k, v in new.items() if k != "network"},
+                             {k: v for k, v in instance.items() if k != "network"})
+            with patch("sys.argv", args), patch("sys.stdout", new_callable=StringIO):
+                main()
+            self.assertEqual(new, load_instance(path))

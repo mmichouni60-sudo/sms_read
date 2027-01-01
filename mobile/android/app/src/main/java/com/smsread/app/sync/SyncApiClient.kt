@@ -4,17 +4,17 @@ import com.smsread.app.data.SmsEvent
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URL
+import android.content.Context
 import java.util.UUID
-import javax.net.ssl.HttpsURLConnection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-data class SyncCredentials(val endpoint: String, val deviceId: String, val accessToken: String, val refreshToken: String? = null) {
+data class SyncCredentials(val endpoint: String, val deviceId: String, val accessToken: String, val refreshToken: String? = null, val tlsFingerprint: String? = null) {
     override fun toString(): String = "SyncCredentials(redacted)"
 }
 class SyncHttpException(val status: Int) : Exception("Sync HTTP status: $status")
 
-class SyncApiClient(private val credentials: SyncCredentials) {
+class SyncApiClient(private val credentials: SyncCredentials, private val context: Context? = null) {
     suspend fun send(events: List<SmsEvent>): List<ServerAck> = withContext(Dispatchers.IO) {
         require(events.size in 1..100)
         require(events.all { it.parseStatus == "PARSED" && it.bankCode != null && it.direction != null && (it.amountIrr ?: 0L) > 0L })
@@ -23,7 +23,7 @@ class SyncApiClient(private val credentials: SyncCredentials) {
         require(credentials.accessToken.isNotBlank())
         val url = URL(credentials.endpoint.trimEnd('/') + "/v1/transactions/batch")
         require(url.protocol == "https" && url.userInfo == null && url.query == null && url.ref == null)
-        val connection = url.openConnection() as HttpsURLConnection
+        val connection = TlsTransport.open(url, credentials.tlsFingerprint, context)
         try {
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 15000

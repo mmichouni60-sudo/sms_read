@@ -16,7 +16,7 @@ internal class TemplateProfileRefresh(context: Context) {
         return AuthenticatedSession(app).request { credentials ->
             check(TemplateScope.from(credentials) == scope)
             try {
-                val settings = TemplateProfileApiClient(credentials).download()
+                val settings = TemplateProfileApiClient(credentials, app).download()
                 withContext(Dispatchers.IO) {
                     val current = checkNotNull(credentialStore.load())
                     check(TemplateScope.from(current) == scope)

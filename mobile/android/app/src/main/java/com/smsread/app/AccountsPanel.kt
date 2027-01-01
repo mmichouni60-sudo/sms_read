@@ -112,7 +112,7 @@ class AccountsPanel(private val activity: Activity, private val scope: Coroutine
     private fun refresh() = runAction { loadAccounts(null); loadTransactions(null) }
 
     private suspend fun loadAccounts(cursor: UUID?) {
-        accounts = session.request { AccountApiClient(it).accounts(cursor) }
+        accounts = session.request { AccountApiClient(it, activity.applicationContext).accounts(cursor) }
         renderAccounts()
     }
 
@@ -129,7 +129,7 @@ class AccountsPanel(private val activity: Activity, private val scope: Coroutine
 
     private suspend fun loadTransactions(cursor: UUID?) {
         val unassigned = filter.isChecked
-        transactions = session.request { AccountApiClient(it).transactions(cursor, unassigned) }
+        transactions = session.request { AccountApiClient(it, activity.applicationContext).transactions(cursor, unassigned) }
         renderTransactions()
     }
 
@@ -194,7 +194,7 @@ class AccountsPanel(private val activity: Activity, private val scope: Coroutine
                 pendingCreate = Triple(code, value, id)
                 dialog.dismiss()
                 runAction {
-                    session.request { AccountApiClient(it).create(id, code, value) }
+                    session.request { AccountApiClient(it, activity.applicationContext).create(id, code, value) }
                     pendingCreate = null
                     loadAccounts(null)
                     status.text = "حساب ثبت شد"
@@ -246,7 +246,7 @@ class AccountsPanel(private val activity: Activity, private val scope: Coroutine
                 val selected = choices[spinner.selectedItemPosition - 1]
                 dialog.dismiss()
                 runAction {
-                    val action = session.request { AccountApiClient(it).confirm(selected.id, item.id, input, item.assignmentRevision) }
+                    val action = session.request { AccountApiClient(it, activity.applicationContext).confirm(selected.id, item.id, input, item.assignmentRevision) }
                     clearFinancialPages()
                     loadAccounts(null)
                     loadTransactions(null)
@@ -302,7 +302,7 @@ class AccountsPanel(private val activity: Activity, private val scope: Coroutine
                 val target = if (spinner.selectedItemPosition == 1) null else choices[spinner.selectedItemPosition - 2].id
                 dialog.dismiss()
                 runAction {
-                    session.request { AccountApiClient(it).correct(item.id, source, target, item.assignmentRevision) }
+                    session.request { AccountApiClient(it, activity.applicationContext).correct(item.id, source, target, item.assignmentRevision) }
                     clearFinancialPages()
                     loadAccounts(null)
                     loadTransactions(null)

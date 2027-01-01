@@ -19,6 +19,7 @@ from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from .app.web_passwords import make_password, normalize_login
+from .private_tls import prepare_private_tls
 
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATIONS = (
@@ -297,6 +298,10 @@ def main():
     net.add_argument("--listen")
     net.add_argument("--cert")
     net.add_argument("--key")
+    private = sub.add_parser("private-tls", help="Create/reuse a private LAN HTTPS certificate without Internet")
+    private.add_argument("--listen", required=True)
+    private.add_argument("--port", type=int, default=8443)
+    private.add_argument("--renew", action="store_true", help="Explicitly generate a new certificate; phones must update the pin")
     args = parser.parse_args()
     try:
         path = config_path(args.config)
@@ -304,6 +309,17 @@ def main():
             install(path)
             return
         instance = load_instance(path)
+        if args.action == "private-tls":
+            info = prepare_private_tls(path, args.listen, args.port, renew=args.renew)
+            proposed = network_settings("lan", origin=info["origin"], port=info["port"],
+                                        listen=info["listen"], cert=info["cert"], key=info["key"])
+            write_instance(path, dict(instance, network=proposed), replace=True)
+            print("Private LAN HTTPS configured. Restart server; configure local firewall separately.")
+            print("Address: " + info["origin"])
+            print("SHA-256 (Android): " + info["fingerprint"])
+            print("Expires UTC: " + info["expires"])
+            print("Public CA certificate (optional browser trust): " + info["ca"])
+            return
         if args.action == "network":
             proposed = network_settings(args.mode, origin=args.origin, port=args.port,
                                         listen=args.listen, cert=args.cert, key=args.key)

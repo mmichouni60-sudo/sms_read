@@ -4,10 +4,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.URL
+import android.content.Context
 import java.time.OffsetDateTime
 import java.time.Instant
 import java.util.UUID
-import javax.net.ssl.HttpsURLConnection
 
 data class AccountSummary(val id: UUID, val bank: String, val label: String?,
                           val status: String, val balance: Long?, val asOf: String?)
@@ -74,7 +74,7 @@ internal object AccountJson {
     }
 }
 
-class AccountApiClient(private val credentials: SyncCredentials) {
+class AccountApiClient(private val credentials: SyncCredentials, private val context: Context? = null) {
     suspend fun accounts(after: UUID? = null): AccountPage<AccountSummary> =
         AccountJson.accounts(request("/v1/accounts?limit=100" + (after?.let { "&after=$it" } ?: "")))
 
@@ -109,7 +109,7 @@ class AccountApiClient(private val credentials: SyncCredentials) {
         val base = URL(credentials.endpoint.trimEnd('/'))
         require(base.protocol == "https" && base.host.isNotBlank() && base.userInfo == null &&
             base.query == null && base.ref == null)
-        val connection = URL(base.toString() + path).openConnection() as HttpsURLConnection
+        val connection = TlsTransport.open(URL(base.toString() + path), credentials.tlsFingerprint, context)
         try {
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 15000

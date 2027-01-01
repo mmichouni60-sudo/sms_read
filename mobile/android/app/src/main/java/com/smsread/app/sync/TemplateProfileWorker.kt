@@ -2,11 +2,9 @@ package com.smsread.app.sync
 
 import android.content.Context
 import androidx.work.BackoffPolicy
-import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -32,13 +30,12 @@ class TemplateProfileWorker(context: Context, params: WorkerParameters) : Corout
 
     companion object {
         fun enqueue(context: Context) {
-            val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
             val one = OneTimeWorkRequestBuilder<TemplateProfileWorker>()
-                .setConstraints(network).setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
             val periodic = PeriodicWorkRequestBuilder<TemplateProfileWorker>(15, TimeUnit.MINUTES)
-                .setConstraints(network).setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
-            WorkManager.getInstance(context).enqueueUniqueWork("sms-template-refresh", ExistingWorkPolicy.KEEP, one)
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork("sms-template-periodic", ExistingPeriodicWorkPolicy.KEEP, periodic)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
+            WorkManager.getInstance(context).enqueueUniqueWork("sms-template-refresh-v2", ExistingWorkPolicy.KEEP, one)
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork("sms-template-periodic", ExistingPeriodicWorkPolicy.UPDATE, periodic)
         }
     }
 }

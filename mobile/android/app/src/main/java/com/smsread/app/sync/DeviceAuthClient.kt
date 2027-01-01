@@ -4,26 +4,25 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.URL
+import android.content.Context
 import java.util.UUID
-import javax.net.ssl.HttpsURLConnection
 
-class DeviceAuthClient {
-    suspend fun register(endpoint: String, deviceId: String, enrollmentToken: String): SyncCredentials =
-        exchange(endpoint, deviceId, "register", "enrollment_token", enrollmentToken)
+class DeviceAuthClient(private val context: Context? = null) {
+    suspend fun register(endpoint: String, deviceId: String, enrollmentToken: String, tlsFingerprint: String? = null): SyncCredentials =
+        exchange(endpoint, deviceId, "register", "enrollment_token", enrollmentToken, tlsFingerprint?.let { TlsTransport.fingerprint(it) })
 
     suspend fun refresh(credentials: SyncCredentials): SyncCredentials =
         exchange(credentials.endpoint, credentials.deviceId, "refresh", "refresh_token",
-            requireNotNull(credentials.refreshToken))
+            requireNotNull(credentials.refreshToken), credentials.tlsFingerprint)
 
     private suspend fun exchange(endpoint: String, deviceId: String, action: String,
-                                 field: String, token: String): SyncCredentials = withContext(Dispatchers.IO) {
+                                 field: String, token: String, tlsFingerprint: String?): SyncCredentials = withContext(Dispatchers.IO) {
         UUID.fromString(deviceId)
         require(token.length in 32..256)
         val base = URL(endpoint.trimEnd('/'))
         require(base.protocol == "https" && base.host.isNotBlank() &&
             base.userInfo == null && base.query == null && base.ref == null)
-        val connection = URL(base.toString() + "/v1/auth/device/" + action)
-            .openConnection() as HttpsURLConnection
+        val connection = TlsTransport.open(URL(base.toString() + "/v1/auth/device/" + action), tlsFingerprint, context)
         try {
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 15000
@@ -53,7 +52,7 @@ class DeviceAuthClient {
             val access = json.getString("access_token")
             val refresh = json.getString("refresh_token")
             require(access.isNotBlank() && refresh.length in 32..256)
-            SyncCredentials(base.toString(), deviceId, access, refresh)
+            SyncCredentials(base.toString(), deviceId, access, refresh, tlsFingerprint)
         } finally {
             connection.disconnect()
         }
