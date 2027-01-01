@@ -1,10 +1,11 @@
 package com.smsread.app.sync
 
-import com.sun.net.httpserver.HttpsServer
-import com.sun.net.httpserver.HttpsConfigurator
 import org.junit.Assert.*
 import org.junit.Test
-import java.net.InetSocketAddress
+import java.net.InetAddress
+import java.io.IOException
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLServerSocket
 import java.net.URL
 import java.nio.file.Files
 import java.security.KeyStore
@@ -45,19 +46,36 @@ class TlsTransportTest {
                 .joinToString("") { "%02x".format(it.toInt() and 255) }
             val manager = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(store, password) }
             val tls = SSLContext.getInstance("TLS").apply { init(manager.keyManagers, null, null) }
-            val server = HttpsServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-            server.httpsConfigurator = HttpsConfigurator(tls)
+            val server = tls.serverSocketFactory.createServerSocket(0, 8, InetAddress.getByName("127.0.0.1")) as SSLServerSocket
             val received = AtomicInteger()
-            server.createContext("/") { exchange ->
-                received.incrementAndGet()
-                exchange.responseHeaders.add("Location", "https://example.invalid")
-                exchange.sendResponseHeaders(302, -1)
-                exchange.close()
+            val thread = kotlin.concurrent.thread(isDaemon = true, name = "test-private-tls") {
+                while (!server.isClosed) {
+                    try {
+                        (server.accept() as SSLSocket).use { socket ->
+                            socket.soTimeout = 5000
+                            socket.startHandshake()
+                            val reader = socket.inputStream.bufferedReader(Charsets.US_ASCII)
+                            val request = reader.readLine()
+                            if (request != null && request.startsWith("GET ")) {
+                                while (true) {
+                                    val header = reader.readLine() ?: break
+                                    if (header.isEmpty()) break
+                                }
+                                received.incrementAndGet()
+                                socket.outputStream.write(("HTTP/1.1 302 Found\r\n" +
+                                    "Location: https://example.invalid\r\nContent-Length: 0\r\n" +
+                                    "Connection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
+                                socket.outputStream.flush()
+                            }
+                        }
+                    } catch (_: IOException) {
+                        // A rejected peer can close the connection during the handshake.
+                    }
+                }
             }
-            server.start()
             try {
                 fun connect(host: String, fingerprint: String?): Int {
-                    val conn = TlsTransport.open(URL("https://$host:${server.address.port}/"), fingerprint)
+                    val conn = TlsTransport.open(URL("https://$host:${server.localPort}/"), fingerprint)
                     try {
                         conn.connectTimeout = 5000
                         conn.readTimeout = 5000
@@ -71,7 +89,7 @@ class TlsTransportTest {
                     assertTrue(runCatching { connect(host, fingerprint) }.exceptionOrNull() is java.io.IOException)
                 }
                 assertEquals(1, received.get())
-            } finally { server.stop(0) }
+            } finally { server.close(); thread.join(6000) }
         } finally { directory.deleteRecursively() }
     }
 }
